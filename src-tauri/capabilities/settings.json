@@ -1,0 +1,21 @@
+{
+  "identifier": "settings",
+  "windows": [
+    "settings"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-settings-get",
+    "allow-settings-update",
+    "allow-apps-status",
+    "allow-apps-refresh",
+    "allow-apps-add-folder",
+    "allow-apps-remove-folder",
+    "allow-translation-configured",
+    "allow-translation-set-credential",
+    "allow-translation-clear-credential",
+    "allow-clipboard-clear",
+    "allow-clipboard-check-permission"
+  ]
+}

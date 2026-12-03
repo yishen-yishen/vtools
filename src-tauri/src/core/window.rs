@@ -1,0 +1,472 @@
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use serde::Serialize;
+use tauri::{
+    window::Monitor, AppHandle, Emitter, EventTarget, Manager, PhysicalPosition, PhysicalSize,
+    WebviewWindow,
+};
+
+use super::{shortcut::Shortcuts, AppError, AppResult};
+use crate::platform;
+
+const INITIAL_HEIGHT: f64 = 80.0;
+const MAX_HEIGHT: f64 = 600.0;
+const FOCUS_GRACE: Duration = Duration::from_millis(250);
+const BLUR_DELAY: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Phase {
+    #[default]
+    Hidden,
+    Showing,
+    Visible,
+    Hiding,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum View {
+    #[default]
+    Search,
+    Translation,
+    Clipboard,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Snapshot {
+    session_id: Option<String>,
+    state: Phase,
+    state_version: u64,
+    view: View,
+    theme: &'static str,
+    config_revision: u32,
+    glass: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Placement {
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+}
+
+fn placement(work: Placement, scale: f64, requested: f64) -> Placement {
+    let logical = |value: f64| (value * scale).round() as u32;
+    let width = logical(680.0).min(work.size.width.saturating_sub(logical(24.0)).max(1));
+    let height = logical(requested.clamp(INITIAL_HEIGHT, MAX_HEIGHT)).min(work.size.height.max(1));
+    let x = work.size.width.saturating_sub(width) / 2;
+    let y = (work.size.height / 4).min(work.size.height.saturating_sub(height));
+    Placement {
+        position: PhysicalPosition::new(work.position.x + x as i32, work.position.y + y as i32),
+        size: PhysicalSize::new(width, height),
+    }
+}
+
+struct Session {
+    id: String,
+    opened_at: Instant,
+    had_focus: bool,
+    blur_grace: Option<Instant>,
+    focus_epoch: u64,
+    foreground: Option<platform::Foreground>,
+    monitor: Option<Monitor>,
+    height: f64,
+    placement: Option<Placement>,
+}
+
+#[derive(Default)]
+struct State {
+    phase: Phase,
+    sequence: u64,
+    version: u64,
+    glass: bool,
+    session: Option<Session>,
+    view: View,
+}
+
+#[derive(Default)]
+pub(crate) struct Launcher(Mutex<State>);
+
+impl State {
+    fn valid(&self, id: &str) -> bool {
+        self.phase == Phase::Visible
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.id == id)
+    }
+}
+
+impl Launcher {
+    pub fn version(&self) -> u64 {
+        self.0.lock().unwrap().version
+    }
+
+    pub fn snapshot(&self, app: &AppHandle) -> Snapshot {
+        let state = self.0.lock().unwrap();
+        Snapshot {
+            session_id: state.session.as_ref().map(|session| session.id.clone()),
+            state: state.phase,
+            state_version: state.version,
+            view: state.view,
+            theme: "system",
+            config_revision: app.state::<Shortcuts>().revision(),
+            glass: state.glass,
+        }
+    }
+
+    pub fn is_current(&self, session: &str) -> bool {
+        self.0.lock().unwrap().valid(session)
+    }
+
+    pub fn require_view(&self, session: &str, view: View) -> AppResult<()> {
+        let state = self.0.lock().unwrap();
+        if state.valid(session) && state.view == view {
+            Ok(())
+        } else {
+            Err(AppError::StaleSession)
+        }
+    }
+
+    pub fn set_view(&self, app: &AppHandle, session: &str, view: View) -> AppResult<()> {
+        let mut state = self.0.lock().unwrap();
+        if !state.valid(session) {
+            return Err(AppError::StaleSession);
+        }
+        let old = state.view;
+        state.view = view;
+        state.version += 1;
+        drop(state);
+        if old == View::Translation && view != old {
+            app.state::<crate::plugins::translation::Service>()
+                .cancel_all();
+        }
+        self.emit(app);
+        Ok(())
+    }
+
+    pub fn suppress_blur(&self, session: &str) -> AppResult<()> {
+        let mut state = self.0.lock().unwrap();
+        if !state.valid(session) {
+            return Err(AppError::StaleSession);
+        }
+        state.session.as_mut().expect("visible session").blur_grace =
+            Some(Instant::now() + Duration::from_secs(8));
+        Ok(())
+    }
+
+    pub fn return_if_disabled(&self, app: &AppHandle, preferences: &crate::plugins::Preferences) {
+        let state = self.0.lock().unwrap();
+        let session = state
+            .session
+            .as_ref()
+            .filter(|_| !preferences.allows(state.view))
+            .map(|session| session.id.clone());
+        drop(state);
+        if let Some(session) = session {
+            let _ = self.set_view(app, &session, View::Search);
+        }
+    }
+
+    fn emit(&self, app: &AppHandle) {
+        if app
+            .emit_to(
+                EventTarget::webview_window("launcher"),
+                "launcher://state",
+                self.snapshot(app),
+            )
+            .is_err()
+        {
+            tracing::debug!("launcher state event was not delivered");
+        }
+    }
+
+    pub fn toggle(&self, app: &AppHandle) -> AppResult<()> {
+        let visible = self.0.lock().unwrap().phase == Phase::Visible;
+        if visible {
+            self.hide(app, None, true)
+        } else {
+            self.show(app)
+        }
+    }
+
+    // Native window actions run on the main queue. Transition completion is
+    // synchronous; queued intents observe the completed phase before acting.
+    pub fn show(&self, app: &AppHandle) -> AppResult<()> {
+        let window = launcher_window(app)?;
+        let phase = self.0.lock().unwrap().phase;
+        if phase == Phase::Visible {
+            return platform::focus(&window);
+        }
+        if phase != Phase::Hidden {
+            return Ok(());
+        }
+
+        let foreground = platform::capture_foreground();
+        let monitor = select_monitor(&window);
+        let mut state = self.0.lock().unwrap();
+        state.sequence += 1;
+        state.phase = Phase::Showing;
+        state.view = View::Search;
+        let id = state.sequence.to_string();
+        let had_glass = state.glass;
+        state.session = Some(Session {
+            id: id.clone(),
+            opened_at: Instant::now(),
+            had_focus: false,
+            blur_grace: None,
+            focus_epoch: 0,
+            foreground,
+            monitor,
+            height: INITIAL_HEIGHT,
+            placement: None,
+        });
+        drop(state);
+
+        let positioned = self.position(&window, true);
+        // The default CSS panel is opaque. Native materials can be compared on
+        // desktop test machines by enabling VTOOLS_TRY_GLASS before launch.
+        let glass = platform::set_glass(
+            &window,
+            had_glass,
+            std::env::var("VTOOLS_TRY_GLASS").as_deref() == Ok("1"),
+        );
+        let shown = positioned.and_then(|_| window.show().map_err(|_| AppError::Unavailable));
+        let mut state = self.0.lock().unwrap();
+        state.version += 1;
+        state.glass = glass;
+        if shown.is_ok() {
+            state.phase = Phase::Visible;
+        } else {
+            state.phase = Phase::Hidden;
+            state.session = None;
+        }
+        drop(state);
+        self.emit(app);
+
+        shown?;
+        if platform::focus(&window).is_err() {
+            tracing::warn!("launcher could not request focus");
+        }
+        if window.is_focused().unwrap_or(false) {
+            self.focus_changed(app, true);
+        }
+        Ok(())
+    }
+
+    pub fn hide(&self, app: &AppHandle, id: Option<&str>, restore: bool) -> AppResult<()> {
+        let window = launcher_window(app)?;
+        let mut state = self.0.lock().unwrap();
+        if id.is_some_and(|id| !state.valid(id)) {
+            return Err(AppError::StaleSession);
+        }
+        if state.phase != Phase::Visible {
+            return Ok(());
+        }
+        state.phase = Phase::Hiding;
+        drop(state);
+
+        let restore = restore && platform::still_owns_focus(&window);
+        let hidden = window.hide().map_err(|_| AppError::Unavailable);
+        let mut state = self.0.lock().unwrap();
+        let target = if hidden.is_ok() {
+            state.phase = Phase::Hidden;
+            state.view = View::Search;
+            state.session.take().and_then(|session| session.foreground)
+        } else {
+            state.phase = Phase::Visible;
+            None
+        };
+        state.version += 1;
+        drop(state);
+        self.emit(app);
+        if hidden.is_ok() {
+            app.state::<crate::plugins::translation::Service>()
+                .cancel_all();
+        }
+        if restore {
+            if let Some(target) = target {
+                platform::restore_foreground(target);
+            }
+        }
+        hidden
+    }
+
+    pub fn focus_changed(&self, app: &AppHandle, focused: bool) {
+        let mut state = self.0.lock().unwrap();
+        if state.phase != Phase::Visible {
+            return;
+        }
+        let session = state.session.as_mut().expect("visible session");
+        session.focus_epoch += 1;
+        if focused {
+            session.had_focus = true;
+            return;
+        }
+        if !session.had_focus {
+            return;
+        }
+        let remaining_grace = FOCUS_GRACE.saturating_sub(session.opened_at.elapsed());
+        let dialog_grace = session
+            .blur_grace
+            .map(|until| until.saturating_duration_since(Instant::now()))
+            .unwrap_or_default();
+        let delay = BLUR_DELAY.max(remaining_grace).max(dialog_grace);
+        let (id, epoch) = (session.id.clone(), session.focus_epoch);
+        drop(state);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(delay).await;
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let launcher = handle.state::<Launcher>();
+                let state = launcher.0.lock().unwrap();
+                let current = state.valid(&id)
+                    && state
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.focus_epoch == epoch);
+                drop(state);
+                if current
+                    && launcher_window(&handle)
+                        .is_ok_and(|window| matches!(window.is_focused(), Ok(false)))
+                {
+                    let _ = launcher.hide(&handle, Some(&id), false);
+                }
+            });
+        });
+    }
+
+    pub fn resize(&self, app: &AppHandle, id: &str, height: f64) -> AppResult<()> {
+        if !height.is_finite() || height <= 0.0 {
+            return Err(AppError::InvalidInput);
+        }
+        let mut state = self.0.lock().unwrap();
+        if !state.valid(id) {
+            return Err(AppError::StaleSession);
+        }
+        state.session.as_mut().expect("visible session").height =
+            height.clamp(INITIAL_HEIGHT, MAX_HEIGHT);
+        drop(state);
+        self.position(&launcher_window(app)?, false)
+    }
+
+    pub fn display_changed(&self, app: &AppHandle) {
+        let Ok(window) = launcher_window(app) else {
+            return;
+        };
+        let monitor = window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| select_monitor(&window));
+        let mut state = self.0.lock().unwrap();
+        if state.phase != Phase::Visible {
+            return;
+        }
+        state.session.as_mut().expect("visible session").monitor = monitor;
+        drop(state);
+        let _ = self.position(&window, false);
+    }
+
+    fn position(&self, window: &WebviewWindow, initial: bool) -> AppResult<()> {
+        let state = self.0.lock().unwrap();
+        let session = state.session.as_ref().ok_or(AppError::StaleSession)?;
+        let id = session.id.clone();
+        let Some(monitor) = &session.monitor else {
+            let height = session.height;
+            drop(state);
+            window
+                .set_size(tauri::LogicalSize::new(680.0, height))
+                .map_err(|_| AppError::Unavailable)?;
+            if initial {
+                window.center().map_err(|_| AppError::Unavailable)?;
+            }
+            return Ok(());
+        };
+        let work = monitor.work_area();
+        let next = placement(
+            Placement {
+                position: work.position,
+                size: work.size,
+            },
+            monitor.scale_factor(),
+            session.height,
+        );
+        if session.placement == Some(next) {
+            return Ok(());
+        }
+        drop(state);
+
+        window
+            .set_position(next.position)
+            .map_err(|_| AppError::Unavailable)?;
+        window
+            .set_size(next.size)
+            .map_err(|_| AppError::Unavailable)?;
+
+        let mut state = self.0.lock().unwrap();
+        if let Some(session) = state.session.as_mut().filter(|session| session.id == id) {
+            session.placement = Some(next);
+        }
+        Ok(())
+    }
+}
+
+fn launcher_window(app: &AppHandle) -> AppResult<WebviewWindow> {
+    app.get_webview_window("launcher")
+        .ok_or(AppError::Unavailable)
+}
+
+fn select_monitor(window: &WebviewWindow) -> Option<Monitor> {
+    window
+        .cursor_position()
+        .ok()
+        .and_then(|cursor| window.monitor_from_point(cursor.x, cursor.y).ok().flatten())
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placement_respects_dpi_negative_coordinates_and_work_area() {
+        let work = Placement {
+            position: PhysicalPosition::new(-1900, 24),
+            size: PhysicalSize::new(1800, 1000),
+        };
+        let small = placement(work, 1.5, 80.0);
+        assert_eq!(small.position, PhysicalPosition::new(-1510, 274));
+        assert_eq!(small.size, PhysicalSize::new(1020, 120));
+        let tall = placement(work, 1.5, 750.0);
+        assert_eq!(tall.position, PhysicalPosition::new(-1510, 124));
+        assert_eq!(tall.size, PhysicalSize::new(1020, 900));
+    }
+
+    #[test]
+    fn stale_sessions_cannot_act_on_visible_windows() {
+        let state = State {
+            phase: Phase::Visible,
+            session: Some(Session {
+                id: "2".into(),
+                opened_at: Instant::now(),
+                foreground: None,
+                had_focus: false,
+                blur_grace: None,
+                focus_epoch: 0,
+                monitor: None,
+                height: 80.0,
+                placement: None,
+            }),
+            ..Default::default()
+        };
+        assert!(!state.valid("1"));
+        assert!(state.valid("2"));
+    }
+}

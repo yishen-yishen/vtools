@@ -1,0 +1,567 @@
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, OnceLock,
+    },
+    time::Duration,
+};
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Emitter, EventTarget, Manager};
+use tokio::sync::{mpsc, oneshot};
+
+use super::require;
+use crate::{
+    core::{
+        apps::now,
+        shortcut::Shortcuts,
+        window::{Launcher, View},
+        AppError, AppResult,
+    },
+    platform::clipboard::{self, Content},
+};
+
+const MAX_ROWS: u32 = 200;
+const MAX_TOTAL: i64 = 40 * 1024 * 1024;
+const RETENTION: i64 = 7 * 86_400_000;
+type Work = Box<dyn FnOnce(&mut Option<Connection>) + Send>;
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CaptureStatus {
+    pub revision: u64,
+    pub phase: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Item {
+    id: String,
+    kind: &'static str,
+    preview: String,
+    last_seen_at: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Page {
+    revision: u64,
+    items: Vec<Item>,
+    cursor: Option<String>,
+    status: CaptureStatus,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub(crate) enum Detail {
+    Text(String),
+    Image(String),
+    Files(Vec<String>),
+}
+
+pub(crate) struct History {
+    generation: AtomicU64,
+    revision: AtomicU64,
+    phase: Mutex<&'static str>,
+    queue: OnceLock<mpsc::Sender<Work>>,
+    actions: Mutex<(String, u64)>,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            generation: AtomicU64::new(1),
+            revision: AtomicU64::new(0),
+            phase: Mutex::new("off"),
+            queue: OnceLock::new(),
+            actions: Mutex::default(),
+        }
+    }
+}
+
+impl History {
+    pub fn start(&self, app: &AppHandle) {
+        let (send, mut receive) = mpsc::channel::<Work>(24);
+        if self.queue.set(send).is_err() {
+            return;
+        }
+        let app_handle = app.clone();
+        std::thread::spawn(move || {
+            let mut db = app_handle.path().app_data_dir().ok().and_then(init);
+            while let Some(work) = receive.blocking_recv() {
+                work(&mut db);
+            }
+        });
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<Self>();
+            let mut last = None;
+            let mut generation = 0;
+            let mut listener: Option<clipboard::Listener> = None;
+            loop {
+                if let Some(listener) = &listener {
+                    listener.wait().await;
+                } else {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                let current = state.generation.load(Ordering::Acquire);
+                if generation != current {
+                    last = None;
+                    generation = current;
+                }
+                let preferences = app.state::<Shortcuts>().preferences();
+                if !preferences.clipboard_enabled || !preferences.clipboard_capture {
+                    last = None;
+                    listener = None;
+                    state.set_phase(&app, "off");
+                    continue;
+                }
+                listener.get_or_insert_with(clipboard::Listener::start);
+                match clipboard::observe(app.clone(), last, preferences.excluded_apps).await {
+                    Ok(sample) => {
+                        last = Some(sample.sequence);
+                        state.set_phase(&app, "recording");
+                        if let Some(content) = sample.content {
+                            let app = app.clone();
+                            let worker = app.clone();
+                            let result = state
+                                .run(move |db| {
+                                    let state = worker.state::<Self>();
+                                    if state.generation.load(Ordering::Acquire) != current {
+                                        return Ok(false);
+                                    }
+                                    let inserted = capture(db, content, || {
+                                        state.generation.load(Ordering::Acquire) == current
+                                    })?;
+                                    if inserted {
+                                        state.increment(&worker);
+                                    }
+                                    Ok(inserted)
+                                })
+                                .await;
+                            if result.is_err() {
+                                state.set_phase(&app, "storageError");
+                            }
+                        }
+                    }
+                    Err(AppError::PermissionDenied) => {
+                        last = None;
+                        listener = None;
+                        state.set_phase(&app, "permission");
+                        // Wait for an explicit enable/retry before reading again.
+                        while state.generation.load(Ordering::Acquire) == current {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
+                    }
+                    Err(_) => state.set_phase(&app, "unavailable"),
+                }
+            }
+        });
+    }
+
+    pub fn barrier(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn status(&self) -> CaptureStatus {
+        CaptureStatus {
+            revision: self.revision.load(Ordering::Acquire),
+            phase: *self.phase.lock().unwrap(),
+        }
+    }
+
+    fn set_phase(&self, app: &AppHandle, phase: &'static str) {
+        let mut current = self.phase.lock().unwrap();
+        if *current == phase {
+            return;
+        }
+        *current = phase;
+        drop(current);
+        self.emit(app);
+    }
+
+    fn increment(&self, app: &AppHandle) -> u64 {
+        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        self.emit(app);
+        revision
+    }
+
+    fn emit(&self, app: &AppHandle) {
+        for window in ["launcher", "settings"] {
+            let _ = app.emit_to(
+                EventTarget::webview_window(window),
+                "clipboard://changed",
+                self.status(),
+            );
+        }
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> AppResult<T> + Send + 'static,
+    ) -> AppResult<T> {
+        let queue = self.queue.get().ok_or(AppError::Unavailable)?;
+        let (send, receive) = oneshot::channel();
+        queue
+            .try_send(Box::new(move |db| {
+                let _ = send.send(db.as_mut().ok_or(AppError::StorageError).and_then(work));
+            }))
+            .map_err(|_| AppError::Unavailable)?;
+        receive.await.map_err(|_| AppError::Unavailable)?
+    }
+
+    pub async fn query(
+        app: AppHandle,
+        session: String,
+        query: String,
+        cursor: Option<String>,
+    ) -> AppResult<Page> {
+        require(&app, &session, View::Clipboard)?;
+        if query.len() > 384 {
+            return Err(AppError::InvalidInput);
+        }
+        let state = app.state::<Self>();
+        let worker = app.clone();
+        let result = state
+            .run(move |db| {
+                let state = worker.state::<Self>();
+                let removed = prune(db)?;
+                if removed {
+                    state.increment(&worker);
+                }
+                let status = state.status();
+                let before = parse_cursor(cursor.as_deref(), status.revision)?;
+                let items = read_page(db, &query, before)?;
+                let cursor = (items.len() == 30).then(|| {
+                    let last = &items[29];
+                    format!("{}:{}:{}", status.revision, last.last_seen_at, last.id)
+                });
+                Ok(Page {
+                    revision: status.revision,
+                    items,
+                    cursor,
+                    status,
+                })
+            })
+            .await?;
+        require(&app, &session, View::Clipboard)?;
+        Ok(result)
+    }
+
+    pub async fn detail(app: AppHandle, session: String, id: String) -> AppResult<Detail> {
+        require(&app, &session, View::Clipboard)?;
+        let value = app
+            .state::<Self>()
+            .run(move |db| get(db, parse_id(&id)?))
+            .await?;
+        require(&app, &session, View::Clipboard)?;
+        match value {
+            Content::Text(text) => Ok(Detail::Text(text)),
+            Content::Files(files) => Ok(Detail::Files(files)),
+            Content::Image(bytes) => Ok(Detail::Image(STANDARD.encode(bytes))),
+        }
+    }
+
+    fn action(&self, session: &str, request: u64) -> AppResult<()> {
+        if request == 0 || request >= 1 << 53 {
+            return Err(AppError::InvalidInput);
+        }
+        let mut gate = self.actions.lock().unwrap();
+        if gate.0 == session && gate.1 >= request {
+            return Err(AppError::StaleSession);
+        }
+        *gate = (session.to_owned(), request);
+        Ok(())
+    }
+
+    pub async fn restore(
+        app: AppHandle,
+        session: String,
+        request: u64,
+        id: String,
+    ) -> AppResult<()> {
+        require(&app, &session, View::Clipboard)?;
+        let state = app.state::<Self>();
+        state.action(&session, request)?;
+        let value = state.run(move |db| get(db, parse_id(&id)?)).await?;
+        require(&app, &session, View::Clipboard)?;
+        clipboard::write(app.clone(), value).await?;
+        crate::core::on_main(app, move |app| {
+            let window = app.state::<Launcher>();
+            if window.require_view(&session, View::Clipboard).is_ok() {
+                window.hide(app, Some(&session), true)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn delete(
+        app: AppHandle,
+        session: String,
+        request: u64,
+        id: String,
+    ) -> AppResult<()> {
+        require(&app, &session, View::Clipboard)?;
+        let state = app.state::<Self>();
+        state.action(&session, request)?;
+        let worker = app.clone();
+        state
+            .run(move |db| {
+                require(&worker, &session, View::Clipboard)?;
+                let changed = db
+                    .execute("DELETE FROM clipboard_items WHERE id=?1", [parse_id(&id)?])
+                    .map_err(storage)?;
+                if changed == 0 {
+                    return Err(AppError::NotFound);
+                }
+                worker.state::<Self>().increment(&worker);
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn clear(app: AppHandle) -> AppResult<u64> {
+        let state = app.state::<Self>();
+        state.barrier();
+        let worker = app.clone();
+        state
+            .run(move |db| {
+                db.execute("DELETE FROM clipboard_items", [])
+                    .map_err(storage)?;
+                db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                    .map_err(storage)?;
+                Ok(worker.state::<Self>().increment(&worker))
+            })
+            .await
+    }
+}
+
+fn init(directory: PathBuf) -> Option<Connection> {
+    std::fs::create_dir_all(&directory).ok()?;
+    let db = Connection::open(directory.join("clipboard.db")).ok()?;
+    db.busy_timeout(Duration::from_millis(500)).ok()?;
+    let version: u32 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .ok()?;
+    if version > 1 {
+        return None;
+    }
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;
+        BEGIN;
+        CREATE TABLE IF NOT EXISTS clipboard_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, digest BLOB UNIQUE NOT NULL,
+            kind TEXT NOT NULL, payload BLOB NOT NULL, preview TEXT NOT NULL, searchable TEXT NOT NULL,
+            last_seen_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS clipboard_recency ON clipboard_items(last_seen_at DESC, id DESC);
+        PRAGMA user_version=1; COMMIT;").ok()?;
+    prune(&db).ok()?;
+    Some(db)
+}
+
+fn capture(
+    db: &mut Connection,
+    content: Content,
+    current: impl FnOnce() -> bool,
+) -> AppResult<bool> {
+    let (kind, bytes, preview, search) = match content {
+        Content::Text(text) if !text.trim().is_empty() => (
+            "text",
+            text.as_bytes().to_vec(),
+            text.chars().take(160).collect(),
+            text.to_lowercase(),
+        ),
+        Content::Image(bytes) if !bytes.is_empty() => {
+            ("image", bytes, "图片".to_owned(), "图片 image".to_owned())
+        }
+        Content::Files(files) if !files.is_empty() => {
+            let names = files
+                .iter()
+                .filter_map(|path| {
+                    std::path::Path::new(path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy())
+                })
+                .collect::<Vec<_>>()
+                .join("、");
+            (
+                "files",
+                serde_json::to_vec(&files).map_err(|_| AppError::InvalidInput)?,
+                names.chars().take(160).collect(),
+                names.to_lowercase(),
+            )
+        }
+        _ => return Ok(false),
+    };
+    if bytes.len() > clipboard::MAX_IMAGE {
+        return Ok(false);
+    }
+    let mut digest = Sha256::new();
+    digest.update(kind.as_bytes());
+    digest.update(&bytes);
+    let digest: [u8; 32] = digest.finalize().into();
+    let transaction = db.transaction().map_err(storage)?;
+    transaction
+        .execute(
+            "INSERT INTO clipboard_items (digest,kind,payload,preview,searchable,last_seen_at)
+        VALUES (?1,?2,?3,?4,?5,?6)
+        ON CONFLICT(digest) DO UPDATE SET last_seen_at=excluded.last_seen_at",
+            params![digest.as_slice(), kind, bytes, preview, search, now()],
+        )
+        .map_err(storage)?;
+    prune(&transaction)?;
+    if !current() {
+        return Ok(false);
+    }
+    transaction.commit().map_err(storage)?;
+    Ok(true)
+}
+
+fn prune(db: &Connection) -> AppResult<bool> {
+    let removed = db
+        .execute(
+            "DELETE FROM clipboard_items WHERE last_seen_at < ?1 OR id IN
+        (SELECT id FROM clipboard_items ORDER BY last_seen_at DESC, id DESC LIMIT -1 OFFSET ?2)",
+            params![now().saturating_sub(RETENTION), MAX_ROWS],
+        )
+        .map_err(storage)?;
+    let mut total: i64 = db
+        .query_row(
+            "SELECT COALESCE(SUM(length(payload)),0) FROM clipboard_items",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    let mut changed = removed > 0;
+    while total > MAX_TOTAL {
+        let (id, len): (i64, i64) = db
+            .query_row(
+                "SELECT id,length(payload) FROM clipboard_items ORDER BY last_seen_at,id LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(storage)?;
+        db.execute("DELETE FROM clipboard_items WHERE id=?1", [id])
+            .map_err(storage)?;
+        total = total.saturating_sub(len);
+        changed = true;
+    }
+    Ok(changed)
+}
+
+fn read_page(db: &Connection, query: &str, before: (i64, i64)) -> AppResult<Vec<Item>> {
+    let mut query_rows = db
+        .prepare(
+            "SELECT id,kind,preview,last_seen_at FROM clipboard_items
+        WHERE instr(searchable, ?1) > 0 AND (last_seen_at < ?2 OR (last_seen_at = ?2 AND id < ?3))
+        ORDER BY last_seen_at DESC, id DESC LIMIT 30",
+        )
+        .map_err(storage)?;
+    let rows = query_rows
+        .query_map(
+            params![query.trim().to_lowercase(), before.0, before.1],
+            |row| {
+                let id: i64 = row.get(0)?;
+                let kind: String = row.get(1)?;
+                Ok(Item {
+                    id: id.to_string(),
+                    kind: kind_name(&kind),
+                    preview: row.get(2)?,
+                    last_seen_at: row.get(3)?,
+                })
+            },
+        )
+        .map_err(storage)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(storage)
+}
+
+fn get(db: &Connection, id: i64) -> AppResult<Content> {
+    let value: Option<(String, Vec<u8>)> = db
+        .query_row(
+            "SELECT kind,payload FROM clipboard_items WHERE id=?1 AND last_seen_at>=?2",
+            params![id, now().saturating_sub(RETENTION)],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(storage)?;
+    let (kind, bytes) = value.ok_or(AppError::NotFound)?;
+    match kind.as_str() {
+        "text" => String::from_utf8(bytes)
+            .map(Content::Text)
+            .map_err(|_| AppError::StorageError),
+        "image" => Ok(Content::Image(bytes)),
+        "files" => serde_json::from_slice(&bytes)
+            .map(Content::Files)
+            .map_err(|_| AppError::StorageError),
+        _ => Err(AppError::StorageError),
+    }
+}
+
+fn parse_cursor(cursor: Option<&str>, revision: u64) -> AppResult<(i64, i64)> {
+    let Some(value) = cursor else {
+        return Ok(((1i64 << 53) - 1, i64::MAX));
+    };
+    let parts: Vec<_> = value.splitn(4, ':').collect();
+    if parts.len() != 3 {
+        return Err(AppError::InvalidInput);
+    }
+    if parts[0].parse::<u64>().ok() != Some(revision) {
+        return Err(AppError::StaleRevision);
+    }
+    Ok((parse_id(parts[1])?, parse_id(parts[2])?))
+}
+
+fn parse_id(id: &str) -> AppResult<i64> {
+    id.parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or(AppError::InvalidInput)
+}
+
+fn kind_name(kind: &str) -> &'static str {
+    match kind {
+        "image" => "image",
+        "files" => "files",
+        _ => "text",
+    }
+}
+
+fn storage(_: rusqlite::Error) -> AppError {
+    AppError::StorageError
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_capture_is_rolled_back() {
+        let root = tempfile::tempdir().unwrap();
+        let mut db = init(root.path().to_owned()).unwrap();
+        assert!(!capture(&mut db, Content::Text("queued".into()), || false).unwrap());
+        assert!(read_page(&db, "", (now() + 1, 100)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_deduplicates_and_invalidates_stale_cursors() {
+        let root = tempfile::tempdir().unwrap();
+        let mut db = init(root.path().to_owned()).unwrap();
+        capture(&mut db, Content::Text("Same".into()), || true).unwrap();
+        capture(&mut db, Content::Text("Same".into()), || true).unwrap();
+        let page = read_page(&db, "same", (now() + 1, 100)).unwrap();
+        assert_eq!(page.len(), 1);
+        assert!(matches!(
+            get(&db, parse_id(&page[0].id).unwrap()).unwrap(),
+            Content::Text(_)
+        ));
+        assert_eq!(
+            parse_cursor(Some("2:100:1"), 3),
+            Err(AppError::StaleRevision)
+        );
+    }
+}

@@ -1,0 +1,356 @@
+use serde::Serialize;
+use tauri::{
+    image::Image,
+    menu::{Menu, MenuItem},
+    tray::TrayIconBuilder,
+    webview::NewWindowResponse,
+    AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
+use tokio::sync::oneshot;
+
+use super::{
+    apps::{self, Registry},
+    shortcut::Shortcuts,
+    window::Launcher,
+};
+use crate::{commands, platform};
+
+pub(crate) type AppResult<T> = Result<T, AppError>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum AppError {
+    InvalidInput,
+    StaleSession,
+    StaleRevision,
+    Unauthorized,
+    NotFound,
+    Timeout,
+    Network,
+    AuthFailed,
+    RateLimited,
+    QuotaExceeded,
+    Cancelled,
+    ClipboardBusy,
+    PermissionDenied,
+    HotkeyConflict,
+    StorageError,
+    Unavailable,
+    Internal,
+}
+
+impl AppError {
+    pub fn retryable(self) -> bool {
+        matches!(
+            self,
+            Self::StaleRevision
+                | Self::HotkeyConflict
+                | Self::Unavailable
+                | Self::Timeout
+                | Self::Network
+                | Self::RateLimited
+                | Self::ClipboardBusy
+        )
+    }
+}
+
+// Tauri serializes command return errors through this DTO.
+#[derive(Serialize)]
+pub(crate) struct PublicError {
+    code: AppError,
+    retryable: bool,
+}
+
+impl From<AppError> for PublicError {
+    fn from(code: AppError) -> Self {
+        Self {
+            code,
+            retryable: code.retryable(),
+        }
+    }
+}
+
+pub(crate) async fn on_main<T: Send + 'static>(
+    app: AppHandle,
+    task: impl FnOnce(&AppHandle) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    let (tx, rx) = oneshot::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(task(&handle));
+    })
+    .map_err(|_| AppError::Unavailable)?;
+    rx.await.map_err(|_| AppError::Unavailable)?
+}
+
+fn window_builder<'a>(
+    app: &'a AppHandle,
+    label: &'static str,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    let initial_origin = if cfg!(dev) {
+        app.config().build.dev_url.clone()
+    } else {
+        None
+    };
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+        .on_navigation(move |url| {
+            if let Some(origin) = &initial_origin {
+                return url.origin() == origin.origin()
+                    && matches!(url.path(), "/" | "/index.html");
+            }
+            let trusted_origin = if cfg!(target_os = "windows") {
+                url.scheme() == "http" && url.host_str() == Some("tauri.localhost")
+            } else {
+                url.scheme() == "tauri" && url.host_str() == Some("localhost")
+            };
+            trusted_origin && url.port().is_none() && matches!(url.path(), "/" | "/index.html")
+        })
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+}
+
+#[derive(Default)]
+struct SettingsWindow(tokio::sync::Mutex<()>);
+
+pub(crate) async fn open_settings(app: AppHandle, session_id: Option<String>) -> AppResult<()> {
+    let version = on_main(app.clone(), move |app| {
+        let launcher = app.state::<Launcher>();
+        launcher.hide(app, session_id.as_deref(), false)?;
+        Ok(launcher.version())
+    })
+    .await?;
+    let settings = app.state::<SettingsWindow>();
+    let _creation = settings.0.lock().await;
+    if app.get_webview_window("settings").is_none() {
+        let app = app.clone();
+        // WebView2 creation must be dispatched from outside the event callback.
+        tauri::async_runtime::spawn_blocking(move || {
+            window_builder(&app, "settings")
+                .title("VTools 设置")
+                .inner_size(700.0, 580.0)
+                .min_inner_size(480.0, 340.0)
+                .center()
+                .visible(false)
+                .build()
+                .map_err(|_| AppError::Unavailable)
+        })
+        .await
+        .map_err(|_| AppError::Internal)??;
+    }
+    on_main(app.clone(), move |app| {
+        if app.state::<Launcher>().version() != version {
+            return Err(AppError::StaleSession);
+        }
+        let window = app
+            .get_webview_window("settings")
+            .ok_or(AppError::Unavailable)?;
+        platform::focus(&window)
+    })
+    .await
+}
+
+fn tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "打开启动器", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
+    let capture = MenuItem::with_id(app, "capture", "暂停或恢复剪贴板采集", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 VTools", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &settings, &capture, &quit])?;
+    let icon = if cfg!(target_os = "macos") {
+        Image::from_bytes(include_bytes!("../../icons/tray.png"))?
+    } else {
+        Image::from_bytes(include_bytes!("../../icons/icon.png"))?
+    };
+    TrayIconBuilder::with_id("vtools")
+        .tooltip("VTools")
+        .icon_templated(icon)
+        .menu(&menu)
+        .on_menu_event(|app, event| {
+            let result = match event.id().as_ref() {
+                "open" => app.state::<Launcher>().show(app),
+                "settings" => {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(code) = open_settings(app, None).await {
+                            tracing::warn!(?code, "settings could not be opened");
+                        }
+                    });
+                    Ok(())
+                }
+                "capture" => app.state::<Shortcuts>().toggle_capture(app).map(|_| {
+                    app.state::<crate::plugins::clipboard::History>().barrier();
+                    let revision = app.state::<Shortcuts>().revision();
+                    for label in ["launcher", "settings"] {
+                        let _ = tauri::Emitter::emit_to(
+                            app,
+                            tauri::EventTarget::webview_window(label),
+                            "settings://changed",
+                            revision,
+                        );
+                    }
+                }),
+                "quit" => {
+                    if app.global_shortcut().unregister_all().is_err() {
+                        tracing::warn!("shortcut cleanup failed");
+                    }
+                    app.exit(0);
+                    Ok(())
+                }
+                _ => Ok(()),
+            };
+            if let Err(code) = result {
+                tracing::warn!(?code, "tray action failed");
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+fn create_launcher(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let window = window_builder(app, "launcher")
+        .title("VTools")
+        .visible(false)
+        .focused(false)
+        .decorations(false)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .transparent(true)
+        .inner_size(680.0, 80.0)
+        .build()?;
+    platform::configure(&window);
+    Ok(window)
+}
+
+pub(crate) fn run() {
+    tracing_subscriber::fmt().with_target(false).init();
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !args.iter().any(|arg| arg == "--background") {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Err(code) = handle.state::<Launcher>().show(&handle) {
+                        tracing::warn!(?code, "second instance could not show the launcher");
+                    }
+                });
+            }
+        }))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, key, event| {
+                    let handle = app.clone();
+                    let key = *key;
+                    let _ = app.run_on_main_thread(move || {
+                        if handle.state::<Shortcuts>().accept_edge(key, event.state) {
+                            if let Err(code) = handle.state::<Launcher>().toggle(&handle) {
+                                tracing::warn!(?code, "hotkey action failed");
+                            }
+                        }
+                    });
+                })
+                .build(),
+        )
+        .register_asynchronous_uri_scheme_protocol("app-icon", |context, request, responder| {
+            if context.webview_label() == "launcher" {
+                apps::serve(context.app_handle().clone(), request, responder);
+            } else {
+                responder.respond(
+                    tauri::http::Response::builder()
+                        .status(404)
+                        .body(Vec::new())
+                        .unwrap(),
+                );
+            }
+        })
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name("io.vtools.launcher")
+                .arg("--background")
+                .build(),
+        )
+        .manage(crate::plugins::translation::Service::default())
+        .manage(crate::plugins::clipboard::History::default())
+        .manage(Registry::default())
+        .manage(Launcher::default())
+        .manage(Shortcuts::default())
+        .manage(SettingsWindow::default())
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            tray(app.handle())?;
+            app.state::<Shortcuts>().initialize(app.handle());
+            create_launcher(app.handle())?;
+            app.state::<Registry>().start(app.handle());
+            app.state::<crate::plugins::clipboard::History>()
+                .start(app.handle());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "launcher" {
+                return;
+            }
+            let app = window.app_handle();
+            let launcher = app.state::<Launcher>();
+            match event {
+                WindowEvent::Focused(focused) => launcher.focus_changed(app, *focused),
+                WindowEvent::ScaleFactorChanged { .. } => launcher.display_changed(app),
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    if let Err(code) = launcher.hide(app, None, false) {
+                        tracing::warn!(?code, "close action failed");
+                    }
+                }
+                _ => {}
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::launcher_ready,
+            commands::launcher_hide,
+            commands::launcher_resize,
+            commands::launcher_open_settings,
+            commands::settings_get,
+            commands::settings_update,
+            commands::search_query,
+            commands::app_icon,
+            commands::result_execute,
+            commands::apps_status,
+            commands::apps_refresh,
+            commands::apps_add_folder,
+            commands::apps_remove_folder,
+            commands::launcher_back,
+            commands::translation_configured,
+            commands::translation_set_credential,
+            commands::translation_clear_credential,
+            commands::translation_read_clipboard,
+            commands::translation_submit,
+            commands::translation_cancel,
+            commands::translation_copy,
+            commands::clipboard_query,
+            commands::clipboard_get,
+            commands::clipboard_restore,
+            commands::clipboard_delete,
+            commands::clipboard_clear,
+            commands::clipboard_check_permission
+        ])
+        .build(tauri::generate_context!())
+        .expect("failed to initialize VTools");
+
+    app.run(|app, event| match event {
+        RunEvent::Ready if !std::env::args_os().any(|arg| arg == "--background") => {
+            if let Err(code) = app.state::<Launcher>().show(app) {
+                tracing::warn!(?code, "initial show failed");
+            }
+        }
+        RunEvent::Resumed => app.state::<Shortcuts>().reset_latch(),
+        RunEvent::ExitRequested {
+            api, code: None, ..
+        } => api.prevent_exit(),
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => {
+            if let Err(code) = app.state::<Launcher>().show(app) {
+                tracing::warn!(?code, "reopen action failed");
+            }
+        }
+        _ => {}
+    });
+}

@@ -1,0 +1,166 @@
+import { invoke } from '@tauri-apps/api/core'
+
+export interface LauncherSnapshot {
+  sessionId: string | null
+  state: 'hidden' | 'showing' | 'visible' | 'hiding'
+  stateVersion: number
+  view: 'search' | 'translation' | 'clipboard'
+  theme: 'system'
+  configRevision: number
+  glass: boolean
+}
+
+type ErrorCode = 'INVALID_INPUT' | 'STALE_SESSION' | 'STALE_REVISION' | 'UNAUTHORIZED'
+  | 'HOTKEY_CONFLICT' | 'STORAGE_ERROR' | 'UNAVAILABLE' | 'INTERNAL' | 'NOT_FOUND'
+  | 'TIMEOUT' | 'NETWORK' | 'AUTH_FAILED' | 'RATE_LIMITED' | 'QUOTA_EXCEEDED' | 'CANCELLED' | 'CLIPBOARD_BUSY' | 'PERMISSION_DENIED'
+
+export interface Settings {
+  revision: number
+  shortcut: string
+  registered: boolean
+  issue: ErrorCode | null
+  plugins: PluginPreferences
+  startAtLogin: boolean
+  appDirs: string[]
+  supportsAppDirs: boolean
+}
+
+export type Account = 'free' | 'pro'
+
+export interface PluginPreferences {
+  translationEnabled: boolean
+  clipboardEnabled: boolean
+  clipboardCapture: boolean
+  account: Account
+  targetLanguage: string
+  excludedApps: string[]
+}
+
+export interface CaptureStatus {
+  revision: number
+  phase: 'off' | 'recording' | 'permission' | 'unavailable' | 'storageError'
+}
+
+export interface ClipboardItem {
+  id: string
+  kind: 'text' | 'image' | 'files'
+  preview: string
+  lastSeenAt: number
+}
+
+interface ClipboardPage {
+  revision: number
+  items: ClipboardItem[]
+  cursor: string | null
+  status: CaptureStatus
+}
+
+export type ClipboardDetail = { kind: 'text' | 'image'; value: string }
+  | { kind: 'files'; value: string[] }
+
+export interface Translation {
+  sessionId: string
+  requestId: number
+  translatedText: string
+  detectedSourceLang: string
+}
+
+export interface SearchResult {
+  id: string
+  providerId: 'apps' | 'commands'
+  kind: 'application' | 'command' | 'plugin'
+  title: string
+  subtitle: string | null
+  iconKey: string | null
+  actions: { id: string; label: string; primary: boolean }[]
+}
+
+interface SearchResponse {
+  sessionId: string
+  requestId: number
+  snapshotRevision: number
+  results: SearchResult[]
+}
+
+export interface AppStatus {
+  jobId: number
+  revision: number
+  phase: 'loading' | 'scanning' | 'ready' | 'partial' | 'storageError'
+  count: number
+}
+
+const messages: Record<ErrorCode, string> = {
+  INVALID_INPUT: '请输入包含 Command、Ctrl 或 Alt 的组合键。',
+  STALE_SESSION: '这次启动器会话已结束。',
+  STALE_REVISION: '设置已更新，请重试。',
+  UNAUTHORIZED: '当前窗口无法执行此操作。',
+  HOTKEY_CONFLICT: '无法注册此快捷键，请更换组合键。',
+  STORAGE_ERROR: '无法读取或保存设置。',
+  UNAVAILABLE: '操作暂时不可用，请重试。',
+  INTERNAL: '操作失败，请重试。',
+  NOT_FOUND: '该项目已不可用。',
+  TIMEOUT: '操作超时，系统可能已接收请求。',
+  NETWORK: '无法连接翻译服务。',
+  AUTH_FAILED: '翻译服务拒绝了当前凭据。',
+  RATE_LIMITED: '翻译请求过于频繁。',
+  QUOTA_EXCEEDED: '翻译额度已用完。',
+  CANCELLED: '操作已取消。',
+  CLIPBOARD_BUSY: '剪贴板正在被其他应用使用。',
+  PERMISSION_DENIED: '系统限制了剪贴板访问，请检查系统隐私设置。',
+
+}
+
+export function describeError(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error
+      && typeof error.code === 'string' && Object.hasOwn(messages, error.code)) {
+    return messages[error.code as ErrorCode]
+  }
+  return messages.INTERNAL
+}
+
+export const ipc = {
+  ready: () => invoke<LauncherSnapshot>('launcher_ready'),
+  back: (sessionId: string) => invoke<void>('launcher_back', { sessionId }),
+  hide: (sessionId: string) => invoke<void>('launcher_hide', { sessionId }),
+  resize: (sessionId: string, height: number) => invoke<void>('launcher_resize', { sessionId, height }),
+  openSettings: (sessionId: string) => invoke<void>('launcher_open_settings', { sessionId }),
+  appIcon: (sessionId: string, key: string) => invoke<ArrayBuffer | number[]>('app_icon', { sessionId, key }),
+  search: (sessionId: string, requestId: number, text: string) =>
+    invoke<SearchResponse>('search_query', { sessionId, requestId, text }),
+  execute: (sessionId: string, requestId: number, resultId: string, actionId: string) =>
+    invoke<'executed' | 'viewOpened'>('result_execute', { sessionId, requestId, resultId, actionId }),
+  appStatus: () => invoke<AppStatus>('apps_status'),
+  refreshApps: () => invoke<{ jobId: number }>('apps_refresh'),
+  addAppFolder: (expectedRevision: number) => invoke<Settings>('apps_add_folder', { expectedRevision }),
+  removeAppFolder: (expectedRevision: number, index: number) => invoke<Settings>('apps_remove_folder', { expectedRevision, index }),
+  settings: () => invoke<Settings>('settings_get'),
+  updateShortcut: (expectedRevision: number, shortcut: string) =>
+    invoke<Settings>('settings_update', { expectedRevision, patch: { shortcut } }),
+  updateStartAtLogin: (expectedRevision: number, startAtLogin: boolean) =>
+    invoke<Settings>('settings_update', { expectedRevision, patch: { startAtLogin } }),
+  updatePreferences: (expectedRevision: number, plugins: PluginPreferences) =>
+    invoke<Settings>('settings_update', { expectedRevision, patch: { plugins } }),
+  translationConfigured: (sessionId?: string, account?: Account) =>
+    invoke<{ configured: boolean; targetLanguage: string }>('translation_configured', { sessionId, account }),
+  setCredential: (account: Account, secret: string) =>
+    invoke<{ configured: boolean }>('translation_set_credential', { account, secret }),
+  clearCredential: (account: Account) =>
+    invoke<{ configured: boolean }>('translation_clear_credential', { account }),
+  translationClipboard: (sessionId: string) => invoke<string>('translation_read_clipboard', { sessionId }),
+  translate: (sessionId: string, requestId: number, text: string, sourceLang: string | undefined, targetLang: string) =>
+    invoke<Translation>('translation_submit', { request: { sessionId, requestId, text, sourceLang, targetLang } }),
+  cancelTranslation: (sessionId: string, requestId: number) =>
+    invoke<void>('translation_cancel', { sessionId, requestId }),
+  copyTranslation: (sessionId: string, requestId: number) =>
+    invoke<void>('translation_copy', { sessionId, requestId }),
+  clipboardPage: (sessionId: string, text: string, cursor?: string) =>
+    invoke<ClipboardPage>('clipboard_query', { sessionId, text, cursor }),
+  clipboardDetail: (sessionId: string, id: string) =>
+    invoke<ClipboardDetail>('clipboard_get', { sessionId, id }),
+  restoreClipboard: (sessionId: string, requestId: number, id: string) =>
+    invoke<void>('clipboard_restore', { sessionId, requestId, id }),
+  deleteClipboard: (sessionId: string, requestId: number, id: string) =>
+    invoke<void>('clipboard_delete', { sessionId, requestId, id }),
+  clearClipboard: () => invoke<number>('clipboard_clear'),
+  clipboardPermissions: () => invoke<CaptureStatus>('clipboard_check_permission'),
+}

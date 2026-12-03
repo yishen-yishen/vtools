@@ -1,0 +1,4 @@
+{
+  "app": { "macOSPrivateApi": true },
+  "bundle": { "targets": ["dmg"], "macOS": { "minimumSystemVersion": "26.0" } }
+}

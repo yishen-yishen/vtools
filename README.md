@@ -1,0 +1,49 @@
+# VTools 启动器
+
+VTools 是 macOS 和 Windows 的常驻启动器。呼出后可以用中英文名称、拼音、首字母或模糊输入搜索本机应用。方向键选择，Enter 打开，Esc 返回或隐藏。
+
+## 本地运行
+
+使用 `.node-version`、`package.json` 和 `rust-toolchain.toml` 中的工具链。macOS 需要 Xcode 或命令行工具，Windows 需要 MSVC C++ Build Tools、Windows SDK 和 WebView2。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm tauri dev
+```
+
+`pnpm dev` 同样启动桌面应用，`pnpm dev:web` 仅启动 Vite。终端找不到 Cargo 时，脚本会尝试工作区的 `.local/toolchain`。
+
+默认热键为 macOS 的 Command+Space 和 Windows 的 Ctrl+Space。热键冲突时可从菜单栏或系统托盘打开启动器、改键。窗口默认采用随系统主题变化的不透明面板。需要验证原生材质时，在启动前设置 `VTOOLS_TRY_GLASS=1`。
+
+## 功能
+
+- 应用索引在后台更新，可以在设置中手动重新扫描。macOS 可通过系统选择器添加安装目录。Windows 索引用户与公共开始菜单快捷方式和 AppsFolder。
+- 搜索「翻译」进入 DeepL 表单。设置支持 Free、Pro 和默认目标语言。密钥保存在 macOS Keychain 或由 Windows 当前用户 DPAPI 加密的文件中。只有点击翻译或按下 Cmd/Ctrl+Enter 才会提交文本。
+- 搜索「剪贴板历史」可以查看、删除或将文本、图片和文件列表写回剪贴板。采集默认关闭，开启后最多保留 200 条、7 天，同时按内容体积修剪。可从托盘暂停或恢复。清空历史需在设置中确认。
+- 登录启动默认关闭，可在设置启用。以 `--background` 启动时只驻留。卸载前可关闭登录启动。应用数据可从系统的应用数据目录中手动清理，卸载保留个人数据。
+
+## 验证与打包
+
+```sh
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --locked
+```
+
+在各目标操作系统上构建。无桌面会话的 macOS 打包可用 `CI=true` 跳过 Finder 的窗口装饰步骤。
+
+```sh
+CI=true pnpm tauri build --target aarch64-apple-darwin --bundles dmg --ci -- --locked
+pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --ci -- --locked
+```
+
+[双平台制品工作流](.github/workflows/packages.yml)生成开发包和 SHA-256 校验文件。正式分发需要使用受保护的发布环境，为 macOS 应用进行 Developer ID 签名和公证，为 Windows 制品进行 Authenticode 签名和时间戳。Windows 安装包使用联网的 WebView2 Bootstrapper。
+
+## 验收记录
+
+- Apple Silicon macOS 27.2.1 完成 Rust、前端测试和开发包构建。Windows 原生 Shell、剪贴板与 DPAPI 模块通过 MSVC 目标类型检查。
+- 双端 T01–T12 实机验收、Windows 安装包运行、DeepL 真实账号调用、热键和搜索 p95、签名与公证仍待记录。验收项目见[技术设计](spotlight-launcher-technical-design.md)。

@@ -1,0 +1,27 @@
+{
+  "identifier": "launcher",
+  "windows": [
+    "launcher"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-launcher-ready",
+    "allow-launcher-hide",
+    "allow-launcher-resize",
+    "allow-launcher-open-settings",
+    "allow-search-query",
+    "allow-app-icon",
+    "allow-result-execute",
+    "allow-translation-configured",
+    "allow-launcher-back",
+    "allow-translation-read-clipboard",
+    "allow-translation-submit",
+    "allow-translation-cancel",
+    "allow-translation-copy",
+    "allow-clipboard-query",
+    "allow-clipboard-get",
+    "allow-clipboard-restore",
+    "allow-clipboard-delete"
+  ]
+}
