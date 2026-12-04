@@ -63,6 +63,21 @@ pub(crate) async fn settings_get(caller: WebviewWindow) -> Result<Settings, Publ
 }
 
 #[tauri::command]
+pub(crate) async fn shortcut_recording(
+    caller: WebviewWindow,
+    recording: bool,
+) -> Result<(), PublicError> {
+    check_window(&caller, "settings")?;
+    let handle = caller.app_handle().clone();
+    Ok(on_main(handle, move |app| {
+        app.state::<Shortcuts>()
+            .set_recording(recording && caller.is_focused().unwrap_or(false));
+        Ok(())
+    })
+    .await?)
+}
+
+#[tauri::command]
 pub(crate) async fn settings_update(
     caller: WebviewWindow,
     expected_revision: u32,
@@ -77,7 +92,6 @@ pub(crate) async fn settings_update(
         if previous != preferences {
             app.state::<crate::plugins::translation::Service>()
                 .cancel_all();
-            app.state::<crate::plugins::clipboard::History>().barrier();
             app.state::<Launcher>()
                 .return_if_disabled(app, &preferences);
             let _ = app.emit_to(
@@ -395,10 +409,6 @@ pub(crate) async fn clipboard_check_permission(
     caller: WebviewWindow,
 ) -> Result<plugins::clipboard::CaptureStatus, PublicError> {
     check_window(&caller, "settings")?;
-    let preferences = caller.state::<Shortcuts>().preferences();
-    if !preferences.clipboard_enabled || !preferences.clipboard_capture {
-        return Err(AppError::Unavailable.into());
-    }
     match clipboard::read_text(caller.app_handle().clone(), 8192).await {
         Ok(_) | Err(AppError::NotFound | AppError::InvalidInput) => {}
         Err(error) => return Err(error.into()),
@@ -474,6 +484,7 @@ mod tests {
         }
         for command in [
             "allow-settings-update",
+            "allow-shortcut-recording",
             "allow-translation-set-credential",
             "allow-clipboard-clear",
         ] {

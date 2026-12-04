@@ -18,6 +18,7 @@ export interface Settings {
   revision: number
   shortcut: string
   registered: boolean
+  pluginShortcuts: PluginShortcut[]
   issue: ErrorCode | null
   plugins: PluginPreferences
   startAtLogin: boolean
@@ -26,20 +27,25 @@ export interface Settings {
   supportsAppDirs: boolean
 }
 
+export interface PluginShortcut {
+  id: string
+  title: string
+  enabled: boolean
+  shortcut: string | null
+  registered: boolean
+}
+
 export type Account = 'free' | 'pro'
 
 export interface PluginPreferences {
   translationEnabled: boolean
-  clipboardEnabled: boolean
-  clipboardCapture: boolean
   account: Account
   targetLanguage: string
-  excludedApps: string[]
 }
 
 export interface CaptureStatus {
   revision: number
-  phase: 'off' | 'recording' | 'permission' | 'unavailable' | 'storageError'
+  phase: 'starting' | 'recording' | 'permission' | 'unavailable' | 'storageError'
 }
 
 export interface ClipboardItem {
@@ -137,6 +143,9 @@ export const ipc = {
   settings: () => invoke<Settings>('settings_get'),
   updateShortcut: (expectedRevision: number, shortcut: string) =>
     invoke<Settings>('settings_update', { expectedRevision, patch: { shortcut } }),
+  recordHotkey: (recording: boolean) => invoke<void>('shortcut_recording', { recording }),
+  updatePluginShortcut: (expectedRevision: number, id: string, shortcut: string | null) =>
+    invoke<Settings>('settings_update', { expectedRevision, patch: { pluginShortcut: { id, shortcut } } }),
   updateGeneralSetting: (expectedRevision: number, patch: { startAtLogin: boolean } | { menuBarHidden: boolean }) =>
     invoke<Settings>('settings_update', { expectedRevision, patch }),
   updatePreferences: (expectedRevision: number, plugins: PluginPreferences) =>

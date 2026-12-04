@@ -74,9 +74,8 @@ export function ClipboardView({ sessionId, sequence: request }: { sessionId: str
         aria-activedescendant={active ? `clip-${active.id}` : undefined}
         onCompositionStart={() => { composition.current = true }} onCompositionEnd={() => { composition.current = false }}
         value={query} maxLength={100} onChange={(event) => setQuery(event.target.value)} />
-      {status && status.phase !== 'recording' && <p className="help" role="status">
-        {status.phase === 'off' ? '剪贴板采集已关闭。'
-          : status.phase === 'permission' ? '请在系统隐私设置中允许访问剪贴板。'
+      {status && status.phase !== 'recording' && status.phase !== 'starting' && <p className="help" role="status">
+        {status.phase === 'permission' ? '请在系统隐私设置中允许访问剪贴板。'
           : '剪贴板采集暂不可用。'}
         {' '}<button className="text-button" type="button" onClick={() => void ipc.openSettings(sessionId)}>打开设置</button>
       </p>}

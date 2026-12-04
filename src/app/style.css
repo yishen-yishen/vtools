@@ -177,6 +177,10 @@ kbd {
 .settings-label, .settings-description { display: block; }
 .settings-description { margin-top: 2px; color: var(--muted); font-size: 13px; font-weight: 400; }
 .settings-row input[type='checkbox'] { width: 16px; height: 16px; flex: 0 0 auto; accent-color: var(--accent); }
+.plugin-shortcut-row { padding: 10px 0; }
+.plugin-shortcut-row + .plugin-shortcut-row { border-top: 1px solid var(--border); }
+.plugin-shortcut-row:last-child { padding-bottom: 0; }
+.shortcut-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .shortcut-recorder {
   min-height: 34px;
   min-width: 80px;

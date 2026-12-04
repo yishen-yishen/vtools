@@ -4,7 +4,8 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
     webview::NewWindowResponse,
-    AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
 };
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use tokio::sync::oneshot;
@@ -240,8 +241,30 @@ pub(crate) fn run() {
                     let handle = app.clone();
                     let key = *key;
                     let _ = app.run_on_main_thread(move || {
-                        if handle.state::<Shortcuts>().accept_edge(key, event.state) {
-                            if let Err(code) = handle.state::<Launcher>().toggle(&handle) {
+                        let shortcuts = handle.state::<Shortcuts>();
+                        if let Some(view) = shortcuts.accept_edge(key, event.state) {
+                            if shortcuts.is_recording()
+                                && handle
+                                    .get_webview_window("settings")
+                                    .is_some_and(|window| window.is_focused().unwrap_or(false))
+                            {
+                                let command = crate::plugins::COMMANDS
+                                    .iter()
+                                    .find(|command| command.view == Some(view));
+                                let _ = handle.emit_to(
+                                    "settings",
+                                    "shortcut://occupied",
+                                    command.map(|command| command.id),
+                                );
+                                return;
+                            }
+                            let launcher = handle.state::<Launcher>();
+                            let result = if view == super::window::View::Search {
+                                launcher.toggle(&handle)
+                            } else {
+                                launcher.open_plugin(&handle, view)
+                            };
+                            if let Err(code) = result {
                                 tracing::warn!(?code, "hotkey action failed");
                             }
                         }
@@ -291,6 +314,11 @@ pub(crate) fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "settings"
+                && matches!(event, WindowEvent::Focused(false) | WindowEvent::Destroyed)
+            {
+                window.state::<Shortcuts>().set_recording(false);
+            }
             if window.label() != "launcher" {
                 return;
             }
@@ -315,6 +343,7 @@ pub(crate) fn run() {
             commands::launcher_open_settings,
             commands::settings_get,
             commands::settings_update,
+            commands::shortcut_recording,
             commands::search_query,
             commands::app_icon,
             commands::result_execute,

@@ -6,6 +6,7 @@ fn main() {
         "launcher_open_settings",
         "settings_get",
         "settings_update",
+        "shortcut_recording",
         "search_query",
         "app_icon",
         "result_execute",

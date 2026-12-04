@@ -18,7 +18,6 @@ use super::require;
 use crate::{
     core::{
         apps::now,
-        shortcut::Shortcuts,
         window::{Launcher, View},
         AppError, AppResult,
     },
@@ -76,7 +75,7 @@ impl Default for History {
         Self {
             generation: AtomicU64::new(1),
             revision: AtomicU64::new(0),
-            phase: Mutex::new("off"),
+            phase: Mutex::new("starting"),
             queue: OnceLock::new(),
             actions: Mutex::default(),
         }
@@ -101,27 +100,14 @@ impl History {
             let state = app.state::<Self>();
             let mut last = None;
             let mut generation = 0;
-            let mut listener: Option<clipboard::Listener> = None;
+            let listener = clipboard::Listener::start();
             loop {
-                if let Some(listener) = &listener {
-                    listener.wait().await;
-                } else {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
                 let current = state.generation.load(Ordering::Acquire);
                 if generation != current {
                     last = None;
                     generation = current;
                 }
-                let preferences = app.state::<Shortcuts>().preferences();
-                if !preferences.clipboard_enabled || !preferences.clipboard_capture {
-                    last = None;
-                    listener = None;
-                    state.set_phase(&app, "off");
-                    continue;
-                }
-                listener.get_or_insert_with(clipboard::Listener::start);
-                match clipboard::observe(app.clone(), last, preferences.excluded_apps).await {
+                match clipboard::observe(app.clone(), last).await {
                     Ok(sample) => {
                         last = Some(sample.sequence);
                         state.set_phase(&app, "recording");
@@ -150,15 +136,11 @@ impl History {
                     }
                     Err(AppError::PermissionDenied) => {
                         last = None;
-                        listener = None;
                         state.set_phase(&app, "permission");
-                        // Wait for an explicit enable/retry before reading again.
-                        while state.generation.load(Ordering::Acquire) == current {
-                            tokio::time::sleep(Duration::from_millis(500)).await;
-                        }
                     }
                     Err(_) => state.set_phase(&app, "unavailable"),
                 }
+                listener.wait().await;
             }
         });
     }

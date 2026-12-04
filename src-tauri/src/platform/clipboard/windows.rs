@@ -3,14 +3,14 @@ use crate::core::{AppError, AppResult};
 use std::{os::windows::ffi::OsStrExt, path::Path, sync::Mutex};
 use tauri::{AppHandle, Manager};
 use windows::{
-    core::{PCWSTR, PWSTR},
+    core::PCWSTR,
     Win32::{
-        Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND},
+        Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND},
         System::{
             DataExchange::{
-                CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
-                GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
-                RegisterClipboardFormatW, SetClipboardData,
+                CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+                IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
+                SetClipboardData,
             },
             Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
         },
@@ -75,56 +75,7 @@ fn flag_disabled(id: u32) -> bool {
     }
 }
 
-fn source_allowed(exclusions: &[String]) -> bool {
-    use windows::Win32::{
-        System::Threading::{
-            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-            PROCESS_QUERY_LIMITED_INFORMATION,
-        },
-        UI::WindowsAndMessaging::GetWindowThreadProcessId,
-    };
-    if exclusions.is_empty() {
-        return true;
-    }
-    // Query a borrowed clipboard owner and a temporary process handle. An
-    // unavailable identity is skipped when the user configured exclusions.
-    unsafe {
-        let Ok(owner) = GetClipboardOwner() else {
-            return false;
-        };
-        let mut pid = 0;
-        GetWindowThreadProcessId(owner, Some(&mut pid));
-        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return false;
-        };
-        let mut buffer = [0u16; 1024];
-        let mut length = buffer.len() as u32;
-        let result = QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_WIN32,
-            PWSTR(buffer.as_mut_ptr()),
-            &mut length,
-        );
-        let _ = CloseHandle(process);
-        if result.is_err() {
-            return false;
-        }
-        let source = String::from_utf16_lossy(&buffer[..length as usize]);
-        let file = Path::new(&source)
-            .file_name()
-            .and_then(|file| file.to_str())
-            .unwrap_or(&source);
-        !exclusions.iter().any(|excluded| {
-            excluded.eq_ignore_ascii_case(&source) || excluded.eq_ignore_ascii_case(file)
-        })
-    }
-}
-
-pub(crate) async fn observe(
-    _: AppHandle,
-    last: Option<u64>,
-    exclusions: Vec<String>,
-) -> AppResult<Sample> {
+pub(crate) async fn observe(_: AppHandle, last: Option<u64>) -> AppResult<Sample> {
     tauri::async_runtime::spawn_blocking(move || {
         let _serial = SERIAL.lock().unwrap();
         let sequence = u64::from(unsafe { GetClipboardSequenceNumber() });
@@ -140,7 +91,6 @@ pub(crate) async fn observe(
                 || available(format("ExcludeClipboardContentFromMonitorProcessing"))
                 || flag_disabled(format("CanIncludeInClipboardHistory"))
                 || flag_disabled(format("CanUploadToCloudClipboard"))
-                || !source_allowed(&exclusions)
             {
                 return Ok(Sample {
                     sequence,

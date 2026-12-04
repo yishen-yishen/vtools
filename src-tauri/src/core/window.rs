@@ -28,7 +28,7 @@ enum Phase {
     Hiding,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum View {
     #[default]
@@ -198,9 +198,27 @@ impl Launcher {
     // Native window actions run on the main queue. Transition completion is
     // synchronous; queued intents observe the completed phase before acting.
     pub fn show(&self, app: &AppHandle) -> AppResult<()> {
+        self.show_view(app, View::Search)
+    }
+
+    pub fn open_plugin(&self, app: &AppHandle, view: View) -> AppResult<()> {
+        if app.state::<Shortcuts>().preferences().allows(view) {
+            self.show_view(app, view)?;
+        }
+        Ok(())
+    }
+
+    fn show_view(&self, app: &AppHandle, view: View) -> AppResult<()> {
         let window = launcher_window(app)?;
         let phase = self.0.lock().unwrap().phase;
         if phase == Phase::Visible {
+            if view != View::Search {
+                let session = self
+                    .snapshot(app)
+                    .session_id
+                    .ok_or(AppError::StaleSession)?;
+                self.set_view(app, &session, view)?;
+            }
             return platform::focus(&window);
         }
         if phase != Phase::Hidden {
@@ -212,7 +230,7 @@ impl Launcher {
         let mut state = self.0.lock().unwrap();
         state.sequence += 1;
         state.phase = Phase::Showing;
-        state.view = View::Search;
+        state.view = view;
         let id = state.sequence.to_string();
         let had_glass = state.glass;
         state.session = Some(Session {

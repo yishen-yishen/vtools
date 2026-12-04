@@ -4,16 +4,11 @@ use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_app_kit::{
     NSPasteboard, NSPasteboardAccessBehavior, NSPasteboardItem, NSPasteboardTypeFileURL,
     NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF, NSPasteboardWriting,
-    NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSData, NSString, NSUTF8StringEncoding, NSURL};
 use tauri::AppHandle;
 
-pub(crate) async fn observe(
-    app: AppHandle,
-    last: Option<u64>,
-    exclusions: Vec<String>,
-) -> AppResult<Sample> {
+pub(crate) async fn observe(app: AppHandle, last: Option<u64>) -> AppResult<Sample> {
     let (sample, tiff) = on_main(app, move |_| {
         let board = NSPasteboard::generalPasteboard();
         let sequence = board.changeCount() as u64;
@@ -28,16 +23,6 @@ pub(crate) async fn observe(
             return Err(AppError::PermissionDenied);
         }
         if last.is_none() || last == Some(sequence) {
-            return Ok(empty);
-        }
-        let source = NSWorkspace::sharedWorkspace()
-            .frontmostApplication()
-            .and_then(|app| app.bundleIdentifier());
-        if source.is_some_and(|source| {
-            exclusions
-                .iter()
-                .any(|item| item.eq_ignore_ascii_case(&source.to_string()))
-        }) {
             return Ok(empty);
         }
         let Some(types) = board.types() else {

@@ -8,6 +8,7 @@
     "core:event:allow-unlisten",
     "allow-settings-get",
     "allow-settings-update",
+    "allow-shortcut-recording",
     "allow-apps-status",
     "allow-apps-refresh",
     "allow-apps-add-folder",

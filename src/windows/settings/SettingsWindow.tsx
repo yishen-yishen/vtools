@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { subscribe } from '../../services/events'
 import { formatShortcut, recordShortcut } from './record-shortcut'
 import { targetLanguages } from '../../plugins/languages'
@@ -65,6 +65,7 @@ export function SettingsWindow() {
           <AppIndex settings={settings} onChange={acceptSettings} />
         </div>
         <div className="settings-group" hidden={page !== 'plugins'}>
+          {settings && <PluginShortcuts settings={settings} onSave={acceptSettings} onRefresh={refreshSettings} />}
           {settings && <PreferencesPanel active={page === 'plugins'} settings={settings}
             onSave={acceptSettings} onRefresh={refreshSettings} />}
         </div>
@@ -122,18 +123,76 @@ function GeneralToggle({ field, title, description, settings, onSave, onRefresh 
 }
 
 function ShortcutSetting({ settings, onSave, onRefresh }: SettingProps) {
+  return (
+    <section className="settings-card" aria-labelledby="shortcut-title">
+      <ShortcutRecorder title="全局快捷键" shortcut={settings?.shortcut} registered={settings?.registered}
+        issue={settings?.issue} onRefresh={onRefresh}
+        label={<div><h2 id="shortcut-title">快捷键</h2>
+          <p className="settings-description">在任意应用中呼出或隐藏 VTools。</p></div>}
+        save={settings && (async (value) => { if (value !== null) onSave(await ipc.updateShortcut(settings.revision, value)) })} />
+    </section>
+  )
+}
+
+function PluginShortcuts({ settings, onSave, onRefresh }: SettingProps & { settings: Settings }) {
+  return (
+    <section className="settings-card" aria-labelledby="plugin-shortcuts-title">
+      <h2 id="plugin-shortcuts-title">快捷键</h2>
+      {settings.pluginShortcuts.map((command) => (
+        <div className="plugin-shortcut-row" key={command.id}>
+          <ShortcutRecorder id={command.id} title={command.title} shortcut={command.shortcut}
+            registered={command.registered} onRefresh={onRefresh}
+            label={<div><span className="settings-label">{command.title}</span>
+              {!command.enabled && <span className="settings-description">命令已停用</span>}</div>}
+            save={async (value) => onSave(await ipc.updatePluginShortcut(settings.revision, command.id, value))} />
+        </div>
+      ))}
+    </section>
+  )
+}
+
+let recordingRequest = Promise.resolve()
+
+function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue, save, onRefresh }: {
+  id?: string | null
+  title: string
+  label: ReactNode
+  shortcut?: string | null
+  registered?: boolean
+  issue?: Settings['issue']
+  save?: (value: string | null) => Promise<void>
+  onRefresh: () => Promise<void>
+}) {
   const [saving, setSaving] = useState(false)
   const [recording, setRecording] = useState(false)
+  const recordingRef = useRef(false)
   const [error, setError] = useState('')
   const mac = navigator.platform.startsWith('Mac')
-  const shortcut = settings ? formatShortcut(settings.shortcut, mac) : '读取中…'
 
-  async function save(value: string) {
-    if (!settings || saving) return
+  const record = useCallback((enabled: boolean) => {
+    if (recordingRef.current === enabled) return
+    recordingRef.current = enabled
+    setRecording(enabled)
+    recordingRequest = recordingRequest.then(() => ipc.recordHotkey(enabled)).catch(() => undefined)
+  }, [])
+
+  useEffect(() => subscribe<string | null>('shortcut://occupied', (owner) => {
+    if (!recordingRef.current) return
+    record(false)
+    if (owner !== id) setError('此快捷键已分配给其他命令。')
+  }), [id, record])
+  useEffect(() => {
+    const cancel = () => record(false)
+    window.addEventListener('blur', cancel)
+    return () => window.removeEventListener('blur', cancel)
+  }, [record])
+
+  async function commit(value: string | null) {
+    if (!save || saving) return
     setSaving(true)
     setError('')
     try {
-      onSave(await ipc.updateShortcut(settings.revision, value))
+      await save(value)
     } catch (failure) {
       await onRefresh().catch(() => undefined)
       setError(describeError(failure))
@@ -143,50 +202,53 @@ function ShortcutSetting({ settings, onSave, onRefresh }: SettingProps) {
   }
 
   function capture(event: KeyboardEvent<HTMLButtonElement>) {
-    if (!recording || event.nativeEvent.isComposing) return
+    if (!recordingRef.current || event.nativeEvent.isComposing) return
     const plain = !event.metaKey && !event.ctrlKey && !event.altKey
     if (plain && event.key === 'Tab') {
-      setRecording(false)
+      record(false)
       return
     }
     event.preventDefault()
     if (plain && event.key === 'Escape') {
-      setRecording(false)
+      record(false)
       return
     }
     const value = recordShortcut(event.nativeEvent, mac ? 'Command' : 'Super')
     if (value) {
-      setRecording(false)
-      void save(value)
+      record(false)
+      void commit(value)
     }
   }
 
   return (
-    <section className="settings-card" aria-labelledby="shortcut-title">
+    <>
       <div className="settings-row">
-        <div><h2 id="shortcut-title">快捷键</h2>
-          <p className="settings-description">在任意应用中呼出或隐藏 VTools。</p></div>
-        <button type="button" className="shortcut-recorder" aria-pressed={recording}
-          aria-label={recording ? '正在录制全局快捷键' : `录制全局快捷键，当前为 ${settings?.shortcut ?? '未设置'}`}
-          disabled={!settings || saving} onKeyDown={capture} onBlur={() => setRecording(false)}
-          onClick={(event) => {
-            event.currentTarget.focus()
-            setError('')
-            setRecording((current) => !current)
-          }}>
-          {recording ? '按下组合键…' : shortcut}
-        </button>
+        {label}
+        <div className="shortcut-controls">
+          <button type="button" className="shortcut-recorder" aria-pressed={recording}
+            aria-label={recording ? `正在录制${title}` : `录制${title}，当前为 ${shortcut ?? '未设置'}`}
+            disabled={!save || saving} onKeyDown={capture} onBlur={() => record(false)}
+            onClick={(event) => {
+              event.currentTarget.focus()
+              setError('')
+              record(!recordingRef.current)
+            }}>
+            {recording ? '按下组合键…' : shortcut ? formatShortcut(shortcut, mac) : id ? '添加快捷键' : '读取中…'}
+          </button>
+          {id && shortcut && <button type="button" className="plugin-button" aria-label={`移除${title}快捷键`}
+            disabled={saving} onClick={() => void commit(null)}>移除</button>}
+        </div>
       </div>
       {recording && <p className="help" role="status">按 Esc 取消录制。</p>}
-      {settings && !recording && (
-        <p className={settings.registered ? 'registration registered' : 'registration'} role="status">
+      {!recording && (saving || (shortcut && (!id || !registered))) && (
+        <p className={registered ? 'registration registered' : 'registration'} role="status">
           <span aria-hidden="true" />
-          {saving ? '正在保存…' : settings.registered ? '快捷键已注册' : '当前快捷键未注册'}
+          {saving ? '正在保存…' : registered ? '快捷键已注册' : '当前快捷键未注册'}
         </p>
       )}
       {error && <p className="message error" role="alert">{error}</p>}
-      {settings?.issue && !error && <p className="message error" role="alert">{describeError({ code: settings.issue })}</p>}
-    </section>
+      {issue && !error && <p className="message error" role="alert">{describeError({ code: issue })}</p>}
+    </>
   )
 }
 
@@ -261,7 +323,6 @@ function AppIndex({ settings, onChange }: { settings?: Settings; onChange: (sett
 
 function PreferencesPanel({ active, settings, onSave, onRefresh }: SettingProps & { active: boolean; settings: Settings }) {
   const [draft, setDraft] = useState(settings.plugins)
-  const [exclusions, setExclusions] = useState(settings.plugins.excludedApps.join('\n'))
   const [key, setKey] = useState('')
   const [configured, setConfigured] = useState<boolean>()
   const [working, setWorking] = useState(false)
@@ -269,10 +330,6 @@ function PreferencesPanel({ active, settings, onSave, onRefresh }: SettingProps 
   const [error, setError] = useState('')
   const [confirmClear, setConfirmClear] = useState(false)
   const [capture, setCapture] = useState<CaptureStatus>()
-
-  useEffect(() => {
-    setDraft((previous) => ({ ...previous, clipboardCapture: settings.plugins.clipboardCapture }))
-  }, [settings.plugins.clipboardCapture])
 
   useEffect(() => subscribe<CaptureStatus>('clipboard://changed', setCapture), [])
 
@@ -302,14 +359,12 @@ function PreferencesPanel({ active, settings, onSave, onRefresh }: SettingProps 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     void action(async () => {
-      const excludedApps = [...new Set(exclusions.split('\n').map((item) => item.trim()).filter(Boolean))]
-      const next = await ipc.updatePreferences(settings.revision, { ...draft, excludedApps }).catch(async (failure) => {
+      const next = await ipc.updatePreferences(settings.revision, draft).catch(async (failure) => {
         await onRefresh().catch(() => undefined)
         throw failure
       })
       onSave(next)
       setDraft(next.plugins)
-      setExclusions(next.plugins.excludedApps.join('\n'))
       setMessage('设置已保存。')
     })
   }
@@ -347,18 +402,9 @@ function PreferencesPanel({ active, settings, onSave, onRefresh }: SettingProps 
         </fieldset>
         <fieldset>
           <legend>剪贴板历史</legend>
-          <label className="check-row"><input type="checkbox" checked={draft.clipboardEnabled}
-            onChange={(event) => change('clipboardEnabled', event.target.checked)} />启用历史命令</label>
-          <label className="check-row"><input type="checkbox" checked={draft.clipboardCapture}
-            disabled={!draft.clipboardEnabled}
-            onChange={(event) => change('clipboardCapture', event.target.checked)} />在此设备记录剪贴板</label>
-          <label>排除应用
-            <textarea rows={2} value={exclusions} onChange={(event) => setExclusions(event.target.value)}
-              placeholder="每行一个应用标识符" maxLength={6000} />
-          </label>
           <p className="help">保存最近 200 条，最长 7 天。</p>
           <div className="preference-row">
-            <button type="button" className="plugin-button" disabled={working || !settings.plugins.clipboardEnabled || !settings.plugins.clipboardCapture}
+            <button type="button" className="plugin-button" disabled={working}
               onClick={() => void action(async () => { setCapture(await ipc.clipboardPermissions()) })}>检查系统权限</button>
             <button type="button" className="plugin-button" disabled={working} onClick={() => setConfirmClear(true)}>清空历史</button>
           </div>

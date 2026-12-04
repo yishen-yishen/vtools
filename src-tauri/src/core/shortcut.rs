@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, HashMap},
     fs,
     io::{self, Write},
     path::PathBuf,
@@ -10,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-use super::{AppError, AppResult};
-use crate::plugins::Preferences;
+use super::{window::View, AppError, AppResult};
+use crate::plugins::{Preferences, COMMANDS};
 
 const DEFAULT_SHORTCUT: &str = if cfg!(target_os = "macos") {
     "Command+Space"
@@ -26,6 +27,8 @@ struct SavedSettings {
     schema_version: u32,
     revision: u32,
     shortcut: String,
+    #[serde(default)]
+    plugin_shortcuts: BTreeMap<String, String>,
     #[serde(default)]
     plugins: Preferences,
     #[serde(default)]
@@ -42,6 +45,7 @@ impl Default for SavedSettings {
             schema_version: 1,
             revision: 0,
             shortcut: DEFAULT_SHORTCUT.to_owned(),
+            plugin_shortcuts: BTreeMap::new(),
             plugins: Preferences::default(),
             start_at_login: false,
             menu_bar_hidden: false,
@@ -56,6 +60,7 @@ pub(crate) struct Settings {
     revision: u32,
     shortcut: String,
     registered: bool,
+    plugin_shortcuts: Vec<PluginShortcut>,
     issue: Option<AppError>,
     plugins: Preferences,
     start_at_login: bool,
@@ -68,16 +73,39 @@ pub(crate) struct Settings {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Patch {
     shortcut: Option<String>,
+    plugin_shortcut: Option<PluginShortcutPatch>,
     plugins: Option<Preferences>,
     start_at_login: Option<bool>,
     menu_bar_hidden: Option<bool>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PluginShortcut {
+    id: &'static str,
+    title: &'static str,
+    enabled: bool,
+    shortcut: Option<String>,
+    registered: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PluginShortcutPatch {
+    id: String,
+    shortcut: Option<String>,
+}
+
+struct Binding {
+    key: Shortcut,
+    last_press: Option<Instant>,
+}
+
 #[derive(Default)]
 struct State {
     saved: SavedSettings,
-    active: Option<Shortcut>,
-    last_press: Option<Instant>,
+    active: HashMap<View, Binding>,
+    recording: bool,
     storage: Option<PathBuf>,
     issue: Option<AppError>,
 }
@@ -104,17 +132,30 @@ impl Shortcuts {
         } else {
             state.issue = Some(AppError::StorageError);
         }
-        let key = parse(&state.saved.shortcut).expect("validated shortcut");
-        if app.global_shortcut().register(key).is_ok() {
-            state.active = Some(key);
-        } else if state.issue.is_none() {
-            state.issue = Some(AppError::HotkeyConflict);
+        let global = app.global_shortcut();
+        for (view, value) in state.saved.bindings() {
+            let Ok(key) = parse(value) else {
+                continue;
+            };
+            if !global.is_registered(key) && global.register(key).is_ok() {
+                state.active.insert(
+                    view,
+                    Binding {
+                        key,
+                        last_press: None,
+                    },
+                );
+            } else if view == View::Search && state.issue.is_none() {
+                state.issue = Some(AppError::HotkeyConflict);
+            }
         }
         *self.0.lock().unwrap() = state;
     }
 
     pub fn reset_latch(&self) {
-        self.0.lock().unwrap().last_press = None;
+        for binding in self.0.lock().unwrap().active.values_mut() {
+            binding.last_press = None;
+        }
     }
 
     pub fn revision(&self) -> u32 {
@@ -170,23 +211,32 @@ impl Shortcuts {
         self.0.lock().unwrap().saved.menu_bar_hidden
     }
 
+    pub fn set_recording(&self, recording: bool) {
+        self.0.lock().unwrap().recording = recording;
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.0.lock().unwrap().recording
+    }
+
     // Called only on the main thread. The release edge unlocks the shortcut. A
     // long quiet interval also unlocks it if sleep or a lock screen swallowed release.
-    pub fn accept_edge(&self, key: Shortcut, edge: ShortcutState) -> bool {
+    pub fn accept_edge(&self, key: Shortcut, edge: ShortcutState) -> Option<View> {
         let mut state = self.0.lock().unwrap();
-        if state.active != Some(key) {
-            return false;
-        }
+        let (&view, binding) = state
+            .active
+            .iter_mut()
+            .find(|(_, binding)| binding.key == key)?;
         if edge == ShortcutState::Released {
-            state.last_press = None;
-            return false;
+            binding.last_press = None;
+            return None;
         }
         let now = Instant::now();
-        let accepted = state
+        let accepted = binding
             .last_press
             .is_none_or(|last| now.duration_since(last) >= RECOVERY_GAP);
-        state.last_press = Some(now);
-        accepted
+        binding.last_press = Some(now);
+        accepted.then_some(view)
     }
 
     pub fn update(
@@ -199,16 +249,51 @@ impl Shortcuts {
         if let Some(plugins) = &patch.plugins {
             plugins.validate()?;
         }
-        let (old, next, path, key, previous_autostart, menu_bar_change) = {
+        let (hotkey, next, path, previous_autostart, menu_bar_change) = {
             let state = self.0.lock().unwrap();
             if expected_revision != state.saved.revision {
                 return Err(AppError::StaleRevision);
             }
             let mut next = state.saved.clone();
-            let key = patch.shortcut.as_deref().map(parse).transpose()?;
-            let changed_key = key.filter(|key| state.active != Some(*key));
-            if let Some(shortcut) = patch.shortcut.filter(|_| changed_key.is_some()) {
-                next.shortcut = shortcut.trim().to_owned();
+            let requested = match (patch.shortcut, patch.plugin_shortcut) {
+                (Some(_), Some(_)) => return Err(AppError::InvalidInput),
+                (Some(shortcut), None) => Some((View::Search, None, Some(shortcut))),
+                (None, Some(change)) => {
+                    let (id, view) = COMMANDS
+                        .iter()
+                        .find_map(|command| {
+                            (command.id == change.id).then_some((command.id, command.view?))
+                        })
+                        .ok_or(AppError::InvalidInput)?;
+                    Some((view, Some(id), change.shortcut))
+                }
+                (None, None) => None,
+            };
+            let mut hotkey = None;
+            if let Some((view, id, shortcut)) = requested {
+                let key = shortcut.as_deref().map(parse).transpose()?;
+                let old = state.active.get(&view).map(|binding| binding.key);
+                if let Some(key) = key {
+                    state.saved.check_conflict(view, key)?;
+                }
+                let current = state
+                    .saved
+                    .bindings()
+                    .find_map(|(target, value)| (target == view).then_some(value));
+                if key != old || current.map(parse).transpose() != Ok(key) {
+                    hotkey = Some((view, old, key));
+                    match (id, shortcut) {
+                        (None, Some(value)) => next.shortcut = value.trim().to_owned(),
+                        (Some(id), Some(value)) => {
+                            next.plugin_shortcuts
+                                .insert(id.to_owned(), value.trim().to_owned());
+                        }
+                        (Some(id), None) => {
+                            next.plugin_shortcuts.remove(id);
+                        }
+                        (None, None) => unreachable!("launcher shortcut cannot be cleared"),
+                    }
+                }
             }
             if let Some(plugins) = patch.plugins {
                 next.plugins = plugins;
@@ -222,7 +307,7 @@ impl Shortcuts {
             if let Some(hidden) = menu_bar_change {
                 next.menu_bar_hidden = hidden;
             }
-            if changed_key.is_none()
+            if hotkey.is_none()
                 && next.plugins == state.saved.plugins
                 && patch.start_at_login.is_none()
                 && menu_bar_change.is_none()
@@ -232,21 +317,20 @@ impl Shortcuts {
             let path = state.storage.clone().ok_or(AppError::StorageError)?;
             next.revision = next.revision.checked_add(1).ok_or(AppError::StorageError)?;
             (
-                state.active,
+                hotkey,
                 next,
                 path,
-                changed_key,
                 state.saved.start_at_login,
                 menu_bar_change,
             )
         };
 
         let global = app.global_shortcut();
-        let mut registered_new = false;
-        if let Some(key) = key {
+        let mut registered_new = None;
+        if let Some((_, _, Some(key))) = hotkey.filter(|(_, old, key)| old != key) {
             if !global.is_registered(key) {
                 global.register(key).map_err(|_| AppError::HotkeyConflict)?;
-                registered_new = true;
+                registered_new = Some(key);
             }
         }
         let autostart = app.autolaunch();
@@ -278,7 +362,7 @@ impl Shortcuts {
             if autostart_changed {
                 let _ = update_start(autostart_before);
             }
-            if let Some(key) = key.filter(|_| registered_new) {
+            if let Some(key) = registered_new {
                 let _ = global.unregister(key);
             }
             return Err(error);
@@ -286,17 +370,50 @@ impl Shortcuts {
 
         let mut state = self.0.lock().unwrap();
         state.saved = next;
-        if let Some(key) = key {
+        if let Some((view, old, key)) = hotkey {
+            state.active.remove(&view);
+            if let Some(key) = key {
+                state.active.insert(
+                    view,
+                    Binding {
+                        key,
+                        last_press: None,
+                    },
+                );
+            }
             drop(state);
             let issue = old
-                .filter(|old| global.unregister(*old).is_err())
+                .filter(|old| Some(*old) != key && global.unregister(*old).is_err())
                 .map(|_| AppError::Unavailable);
             state = self.0.lock().unwrap();
-            state.active = Some(key);
-            state.last_press = None;
-            state.issue = issue;
+            if view == View::Search || issue.is_some() {
+                state.issue = issue;
+            }
         }
         Ok(state.snapshot())
+    }
+}
+
+impl SavedSettings {
+    fn bindings(&self) -> impl Iterator<Item = (View, &str)> {
+        std::iter::once((View::Search, self.shortcut.as_str())).chain(COMMANDS.iter().filter_map(
+            |command| {
+                Some((
+                    command.view?,
+                    self.plugin_shortcuts.get(command.id)?.as_str(),
+                ))
+            },
+        ))
+    }
+
+    fn check_conflict(&self, view: View, key: Shortcut) -> AppResult<()> {
+        if self
+            .bindings()
+            .any(|(other, value)| other != view && parse(value) == Ok(key))
+        {
+            return Err(AppError::HotkeyConflict);
+        }
+        Ok(())
     }
 }
 
@@ -305,7 +422,20 @@ impl State {
         Settings {
             revision: self.saved.revision,
             shortcut: self.saved.shortcut.clone(),
-            registered: self.active.is_some(),
+            registered: self.active.contains_key(&View::Search),
+            plugin_shortcuts: COMMANDS
+                .iter()
+                .filter_map(|command| {
+                    let view = command.view?;
+                    Some(PluginShortcut {
+                        id: command.id,
+                        title: command.title,
+                        enabled: self.saved.plugins.allows(view),
+                        shortcut: self.saved.plugin_shortcuts.get(command.id).cloned(),
+                        registered: self.active.contains_key(&view),
+                    })
+                })
+                .collect(),
             issue: self.issue,
             plugins: self.saved.plugins.clone(),
             start_at_login: self.saved.start_at_login,
@@ -349,11 +479,23 @@ mod tests {
     fn held_key_only_triggers_on_first_press_until_released() {
         let shortcuts = Shortcuts::default();
         let key = parse(DEFAULT_SHORTCUT).unwrap();
-        shortcuts.0.lock().unwrap().active = Some(key);
-        assert!(shortcuts.accept_edge(key, ShortcutState::Pressed));
-        assert!(!shortcuts.accept_edge(key, ShortcutState::Pressed));
-        assert!(!shortcuts.accept_edge(key, ShortcutState::Released));
-        assert!(shortcuts.accept_edge(key, ShortcutState::Pressed));
+        shortcuts.0.lock().unwrap().active.insert(
+            View::Search,
+            Binding {
+                key,
+                last_press: None,
+            },
+        );
+        assert_eq!(
+            shortcuts.accept_edge(key, ShortcutState::Pressed),
+            Some(View::Search)
+        );
+        assert_eq!(shortcuts.accept_edge(key, ShortcutState::Pressed), None);
+        assert_eq!(shortcuts.accept_edge(key, ShortcutState::Released), None);
+        assert_eq!(
+            shortcuts.accept_edge(key, ShortcutState::Pressed),
+            Some(View::Search)
+        );
     }
 
     #[test]
@@ -368,6 +510,87 @@ mod tests {
             assert!(patch.shortcut.is_none());
             assert!(patch.plugins.is_none());
         }
+    }
+
+    #[test]
+    fn legacy_clipboard_preferences_load_without_reserializing_removed_fields() {
+        let settings: SavedSettings = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "revision": 2, "shortcut": DEFAULT_SHORTCUT,
+            "plugins": {
+                "clipboardEnabled": false, "clipboardCapture": false, "excludedApps": ["app"],
+                "translationEnabled": false, "account": "pro", "targetLanguage": "EN-US"
+            }
+        }))
+        .unwrap();
+        assert!(settings.plugins.allows(View::Clipboard));
+        assert!(!settings.plugins.allows(View::Translation));
+        assert!(settings.plugin_shortcuts.is_empty());
+        assert_eq!(
+            serde_json::to_value(settings).unwrap()["plugins"],
+            serde_json::json!({
+                "translationEnabled": false, "account": "pro", "targetLanguage": "EN-US"
+            })
+        );
+    }
+
+    #[test]
+    fn plugin_shortcuts_have_independent_edges_and_reject_duplicate_bindings() {
+        let shortcuts = Shortcuts::default();
+        let clipboard = parse("Ctrl+Shift+V").unwrap();
+        let translation = parse("Alt+Shift+T").unwrap();
+        {
+            let mut state = shortcuts.0.lock().unwrap();
+            state
+                .saved
+                .plugin_shortcuts
+                .insert("clipboard.history".into(), "Ctrl+Shift+V".into());
+            assert_eq!(
+                state.saved.check_conflict(View::Translation, clipboard),
+                Err(AppError::HotkeyConflict)
+            );
+            assert_eq!(
+                state.saved.check_conflict(View::Clipboard, clipboard),
+                Ok(())
+            );
+            assert_eq!(
+                state
+                    .saved
+                    .check_conflict(View::Clipboard, parse(DEFAULT_SHORTCUT).unwrap()),
+                Err(AppError::HotkeyConflict)
+            );
+            for (view, key) in [
+                (View::Clipboard, clipboard),
+                (View::Translation, translation),
+            ] {
+                state.active.insert(
+                    view,
+                    Binding {
+                        key,
+                        last_press: None,
+                    },
+                );
+            }
+        }
+        assert_eq!(
+            shortcuts.accept_edge(clipboard, ShortcutState::Pressed),
+            Some(View::Clipboard)
+        );
+        assert_eq!(
+            shortcuts.accept_edge(translation, ShortcutState::Pressed),
+            Some(View::Translation)
+        );
+        assert_eq!(
+            shortcuts.accept_edge(clipboard, ShortcutState::Pressed),
+            None
+        );
+        assert_eq!(
+            shortcuts.accept_edge(clipboard, ShortcutState::Released),
+            None
+        );
+        assert_eq!(
+            shortcuts.accept_edge(clipboard, ShortcutState::Pressed),
+            Some(View::Clipboard)
+        );
     }
 
     #[test]
