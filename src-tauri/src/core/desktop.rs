@@ -149,18 +149,29 @@ pub(crate) async fn open_settings(app: AppHandle, session_id: Option<String>) ->
     .await
 }
 
+const TRAY_ID: &str = "vtools";
+
+pub(super) fn set_menu_bar_hidden(app: &AppHandle, hidden: bool) -> AppResult<()> {
+    if !cfg!(target_os = "macos") {
+        return Err(AppError::Unavailable);
+    }
+    app.tray_by_id(TRAY_ID)
+        .ok_or(AppError::Unavailable)?
+        .set_visible(!hidden)
+        .map_err(|_| AppError::Unavailable)
+}
+
 fn tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开启动器", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
-    let capture = MenuItem::with_id(app, "capture", "暂停或恢复剪贴板采集", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 VTools", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &settings, &capture, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &settings, &quit])?;
     let icon = if cfg!(target_os = "macos") {
         Image::from_bytes(include_bytes!("../../icons/tray.png"))?
     } else {
         Image::from_bytes(include_bytes!("../../icons/icon.png"))?
     };
-    TrayIconBuilder::with_id("vtools")
+    TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("VTools")
         .icon_templated(icon)
         .menu(&menu)
@@ -176,18 +187,6 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
                     });
                     Ok(())
                 }
-                "capture" => app.state::<Shortcuts>().toggle_capture(app).map(|_| {
-                    app.state::<crate::plugins::clipboard::History>().barrier();
-                    let revision = app.state::<Shortcuts>().revision();
-                    for label in ["launcher", "settings"] {
-                        let _ = tauri::Emitter::emit_to(
-                            app,
-                            tauri::EventTarget::webview_window(label),
-                            "settings://changed",
-                            revision,
-                        );
-                    }
-                }),
                 "quit" => {
                     if app.global_shortcut().unregister_all().is_err() {
                         tracing::warn!("shortcut cleanup failed");
@@ -278,7 +277,13 @@ pub(crate) fn run() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             tray(app.handle())?;
-            app.state::<Shortcuts>().initialize(app.handle());
+            let shortcuts = app.state::<Shortcuts>();
+            shortcuts.initialize(app.handle());
+            if cfg!(target_os = "macos") && shortcuts.menu_bar_hidden() {
+                if let Err(code) = set_menu_bar_hidden(app.handle(), true) {
+                    tracing::warn!(?code, "could not hide menu bar icon");
+                }
+            }
             create_launcher(app.handle())?;
             app.state::<Registry>().start(app.handle());
             app.state::<crate::plugins::clipboard::History>()

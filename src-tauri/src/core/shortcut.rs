@@ -31,6 +31,8 @@ struct SavedSettings {
     #[serde(default)]
     start_at_login: bool,
     #[serde(default)]
+    menu_bar_hidden: bool,
+    #[serde(default)]
     app_dirs: Vec<String>,
 }
 
@@ -42,6 +44,7 @@ impl Default for SavedSettings {
             shortcut: DEFAULT_SHORTCUT.to_owned(),
             plugins: Preferences::default(),
             start_at_login: false,
+            menu_bar_hidden: false,
             app_dirs: Vec::new(),
         }
     }
@@ -56,6 +59,7 @@ pub(crate) struct Settings {
     issue: Option<AppError>,
     plugins: Preferences,
     start_at_login: bool,
+    menu_bar_hidden: Option<bool>,
     app_dirs: Vec<String>,
     supports_app_dirs: bool,
 }
@@ -66,6 +70,7 @@ pub(crate) struct Patch {
     shortcut: Option<String>,
     plugins: Option<Preferences>,
     start_at_login: Option<bool>,
+    menu_bar_hidden: Option<bool>,
 }
 
 #[derive(Default)]
@@ -161,22 +166,8 @@ impl Shortcuts {
         settings
     }
 
-    pub fn toggle_capture(&self, app: &AppHandle) -> AppResult<()> {
-        let mut plugins = self.preferences();
-        if !plugins.clipboard_enabled {
-            return Err(AppError::Unavailable);
-        }
-        plugins.clipboard_capture = !plugins.clipboard_capture;
-        self.update(
-            app,
-            self.revision(),
-            Patch {
-                shortcut: None,
-                plugins: Some(plugins),
-                start_at_login: None,
-            },
-        )?;
-        Ok(())
+    pub fn menu_bar_hidden(&self) -> bool {
+        self.0.lock().unwrap().saved.menu_bar_hidden
     }
 
     // Called only on the main thread. The release edge unlocks the shortcut. A
@@ -208,7 +199,7 @@ impl Shortcuts {
         if let Some(plugins) = &patch.plugins {
             plugins.validate()?;
         }
-        let (old, next, path, key, previous_autostart) = {
+        let (old, next, path, key, previous_autostart, menu_bar_change) = {
             let state = self.0.lock().unwrap();
             if expected_revision != state.saved.revision {
                 return Err(AppError::StaleRevision);
@@ -225,9 +216,16 @@ impl Shortcuts {
             if let Some(start_at_login) = patch.start_at_login {
                 next.start_at_login = start_at_login;
             }
+            let menu_bar_change = patch
+                .menu_bar_hidden
+                .filter(|hidden| *hidden != next.menu_bar_hidden);
+            if let Some(hidden) = menu_bar_change {
+                next.menu_bar_hidden = hidden;
+            }
             if changed_key.is_none()
                 && next.plugins == state.saved.plugins
                 && patch.start_at_login.is_none()
+                && menu_bar_change.is_none()
             {
                 return Ok(state.snapshot());
             }
@@ -239,6 +237,7 @@ impl Shortcuts {
                 path,
                 changed_key,
                 state.saved.start_at_login,
+                menu_bar_change,
             )
         };
 
@@ -261,13 +260,21 @@ impl Shortcuts {
         };
         let autostart_changed =
             patch.start_at_login.is_some() && next.start_at_login != autostart_before;
+        let mut menu_bar_applied = false;
         let commit = (|| {
             if autostart_changed {
                 update_start(next.start_at_login).map_err(|_| AppError::Unavailable)?;
             }
+            if let Some(hidden) = menu_bar_change {
+                super::desktop::set_menu_bar_hidden(app, hidden)?;
+                menu_bar_applied = true;
+            }
             write_settings(&path, &next).map_err(|_| AppError::StorageError)
         })();
         if let Err(error) = commit {
+            if let Some(hidden) = menu_bar_change.filter(|_| menu_bar_applied) {
+                let _ = super::desktop::set_menu_bar_hidden(app, !hidden);
+            }
             if autostart_changed {
                 let _ = update_start(autostart_before);
             }
@@ -302,6 +309,7 @@ impl State {
             issue: self.issue,
             plugins: self.saved.plugins.clone(),
             start_at_login: self.saved.start_at_login,
+            menu_bar_hidden: cfg!(target_os = "macos").then_some(self.saved.menu_bar_hidden),
             app_dirs: self.saved.app_dirs.clone(),
             supports_app_dirs: cfg!(target_os = "macos"),
         }
@@ -360,6 +368,25 @@ mod tests {
             assert!(patch.shortcut.is_none());
             assert!(patch.plugins.is_none());
         }
+    }
+
+    #[test]
+    fn menu_bar_setting_defaults_to_visible_and_round_trips() {
+        let existing: SavedSettings = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1,
+            "revision": 0,
+            "shortcut": DEFAULT_SHORTCUT
+        }))
+        .unwrap();
+        assert!(!existing.menu_bar_hidden);
+        let patch: Patch =
+            serde_json::from_value(serde_json::json!({"menuBarHidden": true})).unwrap();
+        let updated = SavedSettings {
+            menu_bar_hidden: patch.menu_bar_hidden.unwrap(),
+            ..existing
+        };
+        let persisted = serde_json::to_value(updated).unwrap();
+        assert_eq!(persisted["menuBarHidden"], true);
     }
 
     #[test]

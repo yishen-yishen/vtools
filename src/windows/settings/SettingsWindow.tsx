@@ -55,7 +55,12 @@ export function SettingsWindow() {
         <h1 id="settings-page-title">{pages.find(({ id }) => id === page)?.title}</h1>
         {error && page !== 'about' && <p className="message error" role="alert">{error}</p>}
         <div className="settings-group" hidden={page !== 'general'}>
-          <StartupSetting settings={settings} onSave={acceptSettings} onRefresh={refreshSettings} />
+          <GeneralToggle title="开机启动" description="登录后自动启动 VTools。"
+            field="startAtLogin" settings={settings} onSave={acceptSettings} onRefresh={refreshSettings} />
+          {typeof settings?.menuBarHidden === 'boolean' && (
+            <GeneralToggle title="隐藏菜单栏图标" description="隐藏后仍可用快捷键或从 Finder 打开 VTools。"
+              field="menuBarHidden" settings={settings} onSave={acceptSettings} onRefresh={refreshSettings} />
+          )}
           <ShortcutSetting settings={settings} onSave={acceptSettings} onRefresh={refreshSettings} />
           <AppIndex settings={settings} onChange={acceptSettings} />
         </div>
@@ -80,7 +85,11 @@ type SettingProps = {
   onRefresh: () => Promise<void>
 }
 
-function StartupSetting({ settings, onSave, onRefresh }: SettingProps) {
+function GeneralToggle({ field, title, description, settings, onSave, onRefresh }: SettingProps & {
+  field: 'startAtLogin' | 'menuBarHidden'
+  title: string
+  description: string
+}) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
@@ -89,7 +98,8 @@ function StartupSetting({ settings, onSave, onRefresh }: SettingProps) {
     setSaving(true)
     setError('')
     try {
-      onSave(await ipc.updateStartAtLogin(settings.revision, enabled))
+      const patch = field === 'startAtLogin' ? { startAtLogin: enabled } : { menuBarHidden: enabled }
+      onSave(await ipc.updateGeneralSetting(settings.revision, patch))
     } catch (failure) {
       await onRefresh().catch(() => undefined)
       setError(describeError(failure))
@@ -99,12 +109,12 @@ function StartupSetting({ settings, onSave, onRefresh }: SettingProps) {
   }
 
   return (
-    <section className="settings-card" aria-labelledby="startup-title">
+    <section className="settings-card" aria-labelledby={`${field}-title`}>
       <label className="settings-row">
-        <span><span id="startup-title" className="settings-label">开机启动</span>
-          <span className="settings-description">登录后自动启动 VTools。</span></span>
-        <input type="checkbox" checked={settings?.startAtLogin ?? false} disabled={!settings || saving}
-          aria-labelledby="startup-title" onChange={(event) => void change(event.target.checked)} />
+        <span><span id={`${field}-title`} className="settings-label">{title}</span>
+          <span className="settings-description">{description}</span></span>
+        <input type="checkbox" checked={settings?.[field] ?? false} disabled={!settings || saving}
+          aria-labelledby={`${field}-title`} onChange={(event) => void change(event.target.checked)} />
       </label>
       {error && <p className="message error" role="alert">{error}</p>}
     </section>
@@ -346,7 +356,7 @@ function PreferencesPanel({ active, settings, onSave, onRefresh }: SettingProps 
             <textarea rows={2} value={exclusions} onChange={(event) => setExclusions(event.target.value)}
               placeholder="每行一个应用标识符" maxLength={6000} />
           </label>
-          <p className="help">保存最近 200 条，最长 7 天。采集可从托盘暂停。</p>
+          <p className="help">保存最近 200 条，最长 7 天。</p>
           <div className="preference-row">
             <button type="button" className="plugin-button" disabled={working || !settings.plugins.clipboardEnabled || !settings.plugins.clipboardCapture}
               onClick={() => void action(async () => { setCapture(await ipc.clipboardPermissions()) })}>检查系统权限</button>

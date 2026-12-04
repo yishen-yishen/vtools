@@ -21,6 +21,7 @@ export interface Settings {
   issue: ErrorCode | null
   plugins: PluginPreferences
   startAtLogin: boolean
+  menuBarHidden: boolean | null
   appDirs: string[]
   supportsAppDirs: boolean
 }
@@ -136,8 +137,8 @@ export const ipc = {
   settings: () => invoke<Settings>('settings_get'),
   updateShortcut: (expectedRevision: number, shortcut: string) =>
     invoke<Settings>('settings_update', { expectedRevision, patch: { shortcut } }),
-  updateStartAtLogin: (expectedRevision: number, startAtLogin: boolean) =>
-    invoke<Settings>('settings_update', { expectedRevision, patch: { startAtLogin } }),
+  updateGeneralSetting: (expectedRevision: number, patch: { startAtLogin: boolean } | { menuBarHidden: boolean }) =>
+    invoke<Settings>('settings_update', { expectedRevision, patch }),
   updatePreferences: (expectedRevision: number, plugins: PluginPreferences) =>
     invoke<Settings>('settings_update', { expectedRevision, patch: { plugins } }),
   translationConfigured: (sessionId?: string, account?: Account) =>
