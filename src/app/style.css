@@ -93,7 +93,6 @@ body[data-window='settings'] { background: var(--surface); }
 @media (hover: hover) {
   .action-row[aria-selected='false']:hover { background: var(--hover); }
 }
-.search-bar-only { min-height: 78px; }
 .result-side {
   margin-inline-start: auto;
   flex: 0 0 auto;

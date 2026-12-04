@@ -214,7 +214,7 @@ fn create_launcher(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .always_on_top(true)
         .skip_taskbar(true)
         .transparent(true)
-        .inner_size(680.0, 80.0)
+        .inner_size(680.0, super::window::INITIAL_HEIGHT)
         .build()?;
     platform::configure(&window);
     Ok(window)

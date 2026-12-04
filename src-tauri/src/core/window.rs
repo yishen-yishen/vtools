@@ -12,7 +12,8 @@ use tauri::{
 use super::{shortcut::Shortcuts, AppError, AppResult};
 use crate::platform;
 
-const INITIAL_HEIGHT: f64 = 80.0;
+// The search bar is 64 CSS pixels tall plus the panel's two 1px borders.
+pub(super) const INITIAL_HEIGHT: f64 = 66.0;
 const MAX_HEIGHT: f64 = 600.0;
 const FOCUS_GRACE: Duration = Duration::from_millis(250);
 const BLUR_DELAY: Duration = Duration::from_millis(100);
@@ -389,12 +390,13 @@ impl Launcher {
             return Ok(());
         };
         let work = monitor.work_area();
+        let scale = monitor.scale_factor();
         let next = placement(
             Placement {
                 position: work.position,
                 size: work.size,
             },
-            monitor.scale_factor(),
+            scale,
             session.height,
         );
         if session.placement == Some(next) {
@@ -402,11 +404,18 @@ impl Launcher {
         }
         drop(state);
 
+        // AppKit can move the top edge when resizing. Set the size first,
+        // then restore the requested top-left corner before showing the window.
+        // On macOS, use the target display's scale before the window moves there.
+        #[cfg(target_os = "macos")]
+        window
+            .set_size(next.size.to_logical::<f64>(scale))
+            .and_then(|_| window.set_position(next.position.to_logical::<f64>(scale)))
+            .map_err(|_| AppError::Unavailable)?;
+        #[cfg(not(target_os = "macos"))]
         window
             .set_position(next.position)
-            .map_err(|_| AppError::Unavailable)?;
-        window
-            .set_size(next.size)
+            .and_then(|_| window.set_size(next.size))
             .map_err(|_| AppError::Unavailable)?;
 
         let mut state = self.0.lock().unwrap();
@@ -441,9 +450,12 @@ mod tests {
             position: PhysicalPosition::new(-1900, 24),
             size: PhysicalSize::new(1800, 1000),
         };
-        let small = placement(work, 1.5, 80.0);
+        let small = placement(work, 1.5, INITIAL_HEIGHT);
         assert_eq!(small.position, PhysicalPosition::new(-1510, 274));
-        assert_eq!(small.size, PhysicalSize::new(1020, 120));
+        assert_eq!(small.size, PhysicalSize::new(1020, 99));
+        let expanded = placement(work, 1.5, 400.0);
+        assert_eq!(expanded.position, small.position);
+        assert_eq!(expanded.size, PhysicalSize::new(1020, 600));
         let tall = placement(work, 1.5, 750.0);
         assert_eq!(tall.position, PhysicalPosition::new(-1510, 124));
         assert_eq!(tall.size, PhysicalSize::new(1020, 900));
@@ -461,7 +473,7 @@ mod tests {
                 blur_grace: None,
                 focus_epoch: 0,
                 monitor: None,
-                height: 80.0,
+                height: INITIAL_HEIGHT,
                 placement: None,
             }),
             ..Default::default()

@@ -193,7 +193,7 @@ function Session({ id, glass, activeView }: { id: string; glass: boolean; active
 
   return (
     <main ref={panel} hidden={!activeView} className={glass ? 'launcher glass' : 'launcher'} onKeyDown={onKeyDown}>
-      <div className={hasQuery ? 'search-bar' : 'search-bar search-bar-only'}>
+      <div className="search-bar">
         <span className="search-glyph" aria-hidden="true" />
         <input
           ref={input}
