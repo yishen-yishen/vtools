@@ -35,6 +35,7 @@ pub(crate) enum View {
     Search,
     Translation,
     Clipboard,
+    ClipboardFavorites,
 }
 
 #[derive(Clone, Serialize)]
@@ -281,8 +282,9 @@ impl Launcher {
         &self,
         app: &AppHandle,
         id: &str,
+        view: View,
     ) -> AppResult<Option<(platform::Foreground, u64)>> {
-        self.require_view(id, View::Clipboard)?;
+        self.require_view(id, view)?;
         let window = launcher_window(app)?;
         let target = self
             .0

@@ -46,7 +46,7 @@ impl Preferences {
 
     pub fn allows(&self, view: View) -> bool {
         match view {
-            View::Search | View::Clipboard => true,
+            View::Search | View::Clipboard | View::ClipboardFavorites => true,
             View::Translation => self.translation_enabled,
         }
     }
@@ -77,6 +77,12 @@ pub(crate) const COMMANDS: &[Command] = &[
         title: "剪贴板历史",
         aliases: &["clipboard", "history", "jianqieban", "jqb"],
         view: Some(View::Clipboard),
+    },
+    Command {
+        id: "clipboard.favorites",
+        title: "剪贴板收藏",
+        aliases: &["clipboard favorites", "favorites", "收藏", "shoucang"],
+        view: Some(View::ClipboardFavorites),
     },
 ];
 

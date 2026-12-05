@@ -245,6 +245,7 @@ button:focus-visible, .settings input:focus-visible, .settings select:focus-visi
 .plugin-content { max-height: 510px; overflow-y: auto; padding: 14px 16px; }
 .plugin-language-controls, .plugin-actions, .preference-row { display: flex; gap: 10px; align-items: end; }
 .plugin-actions { justify-content: flex-end; margin-top: 10px; }
+.clipboard-view .plugin-actions { flex-wrap: wrap; }
 .plugin-language-controls label, .preference-row label { display: grid; gap: 4px; flex: 1; }
 .plugin-content textarea, .plugin-content select, .clipboard-view input, .preference-form input:not([type='checkbox']),
 .preference-form textarea, .preference-form select {

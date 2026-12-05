@@ -382,6 +382,7 @@ pub(crate) fn run() {
             commands::clipboard_get,
             commands::clipboard_restore,
             commands::clipboard_delete,
+            commands::clipboard_add_favorite,
             commands::clipboard_clear,
             commands::clipboard_check_permission
         ])

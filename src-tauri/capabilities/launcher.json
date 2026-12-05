@@ -22,6 +22,7 @@
     "allow-clipboard-query",
     "allow-clipboard-get",
     "allow-clipboard-restore",
-    "allow-clipboard-delete"
+    "allow-clipboard-delete",
+    "allow-clipboard-add-favorite"
   ]
 }

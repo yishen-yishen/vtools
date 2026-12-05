@@ -24,6 +24,7 @@ fn main() {
         "clipboard_get",
         "clipboard_restore",
         "clipboard_delete",
+        "clipboard_add_favorite",
         "translation_set_credential",
         "translation_clear_credential",
         "clipboard_clear",

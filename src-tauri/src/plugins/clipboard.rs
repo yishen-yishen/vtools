@@ -11,7 +11,7 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, EventTarget, Manager};
 use tokio::sync::{mpsc, oneshot};
@@ -33,10 +33,42 @@ const MAX_TOTAL: i64 = 40 * 1024 * 1024;
 const RETENTION: i64 = 7 * 86_400_000;
 type Work = Box<dyn FnOnce(&mut Option<Connection>) + Send>;
 
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum List {
+    #[default]
+    History,
+    Favorites,
+}
+
+impl List {
+    fn view(self) -> View {
+        match self {
+            Self::History => View::Clipboard,
+            Self::Favorites => View::ClipboardFavorites,
+        }
+    }
+
+    fn table(self) -> &'static str {
+        match self {
+            Self::History => "clipboard_items",
+            Self::Favorites => "clipboard_favorites",
+        }
+    }
+
+    fn revision(self, status: CaptureStatus) -> u64 {
+        match self {
+            Self::History => status.revision,
+            Self::Favorites => status.favorites_revision,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CaptureStatus {
     pub revision: u64,
+    pub favorites_revision: u64,
     pub phase: &'static str,
 }
 
@@ -47,6 +79,7 @@ pub(crate) struct Item {
     kind: &'static str,
     preview: String,
     last_seen_at: i64,
+    favorite: bool,
 }
 
 #[derive(Serialize)]
@@ -77,6 +110,7 @@ pub(crate) enum Detail {
 pub(crate) struct History {
     generation: AtomicU64,
     revision: AtomicU64,
+    favorites_revision: AtomicU64,
     phase: Mutex<&'static str>,
     queue: OnceLock<mpsc::Sender<Work>>,
     actions: Mutex<(String, u64)>,
@@ -87,6 +121,7 @@ impl Default for History {
         Self {
             generation: AtomicU64::new(1),
             revision: AtomicU64::new(0),
+            favorites_revision: AtomicU64::new(0),
             phase: Mutex::new("starting"),
             queue: OnceLock::new(),
             actions: Mutex::default(),
@@ -164,6 +199,7 @@ impl History {
     pub fn status(&self) -> CaptureStatus {
         CaptureStatus {
             revision: self.revision.load(Ordering::Acquire),
+            favorites_revision: self.favorites_revision.load(Ordering::Acquire),
             phase: *self.phase.lock().unwrap(),
         }
     }
@@ -213,8 +249,9 @@ impl History {
         session: String,
         query: String,
         cursor: Option<String>,
+        list: List,
     ) -> AppResult<Page> {
-        require(&app, &session, View::Clipboard)?;
+        require(&app, &session, list.view())?;
         if query.len() > 384 {
             return Err(AppError::InvalidInput);
         }
@@ -223,36 +260,41 @@ impl History {
         let result = state
             .run(move |db| {
                 let state = worker.state::<Self>();
-                let removed = prune(db)?;
-                if removed {
+                if matches!(list, List::History) && prune(db)? {
                     state.increment(&worker);
                 }
                 let status = state.status();
-                let before = parse_cursor(cursor.as_deref(), status.revision)?;
-                let items = read_page(db, &query, before)?;
+                let revision = list.revision(status);
+                let before = parse_cursor(cursor.as_deref(), revision)?;
+                let items = read_page(db, list, &query, before)?;
                 let cursor = (items.len() == 30).then(|| {
                     let last = &items[29];
-                    format!("{}:{}:{}", status.revision, last.last_seen_at, last.id)
+                    format!("{}:{}:{}", revision, last.last_seen_at, last.id)
                 });
                 Ok(Page {
-                    revision: status.revision,
+                    revision,
                     items,
                     cursor,
                     status,
                 })
             })
             .await?;
-        require(&app, &session, View::Clipboard)?;
+        require(&app, &session, list.view())?;
         Ok(result)
     }
 
-    pub async fn detail(app: AppHandle, session: String, id: String) -> AppResult<Detail> {
-        require(&app, &session, View::Clipboard)?;
+    pub async fn detail(
+        app: AppHandle,
+        session: String,
+        id: String,
+        list: List,
+    ) -> AppResult<Detail> {
+        require(&app, &session, list.view())?;
         let value = app
             .state::<Self>()
-            .run(move |db| get(db, parse_id(&id)?))
+            .run(move |db| get(db, list, parse_id(&id)?))
             .await?;
-        require(&app, &session, View::Clipboard)?;
+        require(&app, &session, list.view())?;
         match value {
             Content::Text(text) => Ok(Detail::Text(text)),
             Content::Files(files) => Ok(Detail::Files(files.into_iter().map(Into::into).collect())),
@@ -278,16 +320,17 @@ impl History {
         request: u64,
         id: String,
         paste: bool,
+        list: List,
     ) -> AppResult<PasteOutcome> {
-        require(&app, &session, View::Clipboard)?;
+        require(&app, &session, list.view())?;
         let state = app.state::<Self>();
         state.action(&session, request)?;
-        let value = state.run(move |db| get(db, parse_id(&id)?)).await?;
-        require(&app, &session, View::Clipboard)?;
+        let value = state.run(move |db| get(db, list, parse_id(&id)?)).await?;
+        require(&app, &session, list.view())?;
         let sequence = clipboard::write(app.clone(), value).await?;
         let pending = on_main(app.clone(), move |app| {
             let launcher = app.state::<Launcher>();
-            launcher.require_view(&session, View::Clipboard)?;
+            launcher.require_view(&session, list.view())?;
             if !paste {
                 launcher.hide(app, Some(&session), true)?;
                 return Ok(Ok(None));
@@ -295,7 +338,7 @@ impl History {
             if !platform::request_paste_access() {
                 return Ok(Err(PasteOutcome::PermissionRequired));
             }
-            Ok(Ok(launcher.close_for_paste(app, &session)?))
+            Ok(Ok(launcher.close_for_paste(app, &session, list.view())?))
         })
         .await?;
         let (target, version) = match pending {
@@ -333,6 +376,31 @@ impl History {
         session: String,
         request: u64,
         id: String,
+        list: List,
+    ) -> AppResult<()> {
+        require(&app, &session, list.view())?;
+        let state = app.state::<Self>();
+        state.action(&session, request)?;
+        let worker = app.clone();
+        state
+            .run(move |db| {
+                require(&worker, &session, list.view())?;
+                delete_item(db, list, parse_id(&id)?)?;
+                let state = worker.state::<Self>();
+                if matches!(list, List::Favorites) {
+                    state.favorites_revision.fetch_add(1, Ordering::AcqRel);
+                }
+                state.increment(&worker);
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn add_favorite(
+        app: AppHandle,
+        session: String,
+        request: u64,
+        id: String,
     ) -> AppResult<()> {
         require(&app, &session, View::Clipboard)?;
         let state = app.state::<Self>();
@@ -341,13 +409,11 @@ impl History {
         state
             .run(move |db| {
                 require(&worker, &session, View::Clipboard)?;
-                let changed = db
-                    .execute("DELETE FROM clipboard_items WHERE id=?1", [parse_id(&id)?])
-                    .map_err(storage)?;
-                if changed == 0 {
-                    return Err(AppError::NotFound);
+                if add_favorite(db, parse_id(&id)?)? {
+                    let state = worker.state::<Self>();
+                    state.favorites_revision.fetch_add(1, Ordering::AcqRel);
+                    state.increment(&worker);
                 }
-                worker.state::<Self>().increment(&worker);
                 Ok(())
             })
             .await
@@ -376,7 +442,7 @@ fn init(directory: PathBuf) -> Option<Connection> {
     let version: u32 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .ok()?;
-    if version > 1 {
+    if version > 2 {
         return None;
     }
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;
@@ -387,7 +453,13 @@ fn init(directory: PathBuf) -> Option<Connection> {
             last_seen_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS clipboard_recency ON clipboard_items(last_seen_at DESC, id DESC);
-        PRAGMA user_version=1; COMMIT;").ok()?;
+        CREATE TABLE IF NOT EXISTS clipboard_favorites (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, digest BLOB UNIQUE NOT NULL,
+            kind TEXT NOT NULL, payload BLOB NOT NULL, preview TEXT NOT NULL, searchable TEXT NOT NULL,
+            last_seen_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS clipboard_favorites_recency ON clipboard_favorites(last_seen_at DESC, id DESC);
+        PRAGMA user_version=2; COMMIT;").ok()?;
     prune(&db).ok()?;
     Some(db)
 }
@@ -482,13 +554,54 @@ fn prune(db: &Connection) -> AppResult<bool> {
     Ok(changed)
 }
 
-fn read_page(db: &Connection, query: &str, before: (i64, i64)) -> AppResult<Vec<Item>> {
+fn add_favorite(db: &Connection, id: i64) -> AppResult<bool> {
+    let added_at = now();
+    let cutoff = added_at.saturating_sub(RETENTION);
+    let changed = db
+        .execute(
+            "INSERT INTO clipboard_favorites (digest,kind,payload,preview,searchable,last_seen_at)
+        SELECT digest,kind,payload,preview,searchable,?2 FROM clipboard_items
+        WHERE id=?1 AND last_seen_at>=?3
+        ON CONFLICT(digest) DO NOTHING",
+            params![id, added_at, cutoff],
+        )
+        .map_err(storage)?;
+    if changed == 0
+        && !db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM clipboard_items WHERE id=?1 AND last_seen_at>=?2)",
+                params![id, cutoff],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(storage)?
+    {
+        return Err(AppError::NotFound);
+    }
+    Ok(changed > 0)
+}
+
+fn delete_item(db: &Connection, list: List, id: i64) -> AppResult<()> {
+    let changed = db
+        .execute(&format!("DELETE FROM {} WHERE id=?1", list.table()), [id])
+        .map_err(storage)?;
+    if changed == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
+fn read_page(db: &Connection, list: List, query: &str, before: (i64, i64)) -> AppResult<Vec<Item>> {
+    let favorite = match list {
+        List::History => "EXISTS(SELECT 1 FROM clipboard_favorites WHERE digest = item.digest)",
+        List::Favorites => "1",
+    };
     let mut query_rows = db
-        .prepare(
-            "SELECT id,kind,preview,last_seen_at FROM clipboard_items
+        .prepare(&format!(
+            "SELECT id,kind,preview,last_seen_at,{favorite} FROM {} AS item
         WHERE instr(searchable, ?1) > 0 AND (last_seen_at < ?2 OR (last_seen_at = ?2 AND id < ?3))
         ORDER BY last_seen_at DESC, id DESC LIMIT 30",
-        )
+            list.table(),
+        ))
         .map_err(storage)?;
     let rows = query_rows
         .query_map(
@@ -501,6 +614,7 @@ fn read_page(db: &Connection, query: &str, before: (i64, i64)) -> AppResult<Vec<
                     kind: kind_name(&kind),
                     preview: row.get(2)?,
                     last_seen_at: row.get(3)?,
+                    favorite: row.get(4)?,
                 })
             },
         )
@@ -508,11 +622,20 @@ fn read_page(db: &Connection, query: &str, before: (i64, i64)) -> AppResult<Vec<
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(storage)
 }
 
-fn get(db: &Connection, id: i64) -> AppResult<Content> {
+fn get(db: &Connection, list: List, id: i64) -> AppResult<Content> {
     let value: Option<(String, Vec<u8>)> = db
         .query_row(
-            "SELECT kind,payload FROM clipboard_items WHERE id=?1 AND last_seen_at>=?2",
-            params![id, now().saturating_sub(RETENTION)],
+            &format!(
+                "SELECT kind,payload FROM {} WHERE id=?1 AND last_seen_at>=?2",
+                list.table()
+            ),
+            params![
+                id,
+                match list {
+                    List::History => now().saturating_sub(RETENTION),
+                    List::Favorites => 0,
+                }
+            ],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
@@ -568,11 +691,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn favorites_survive_migration_restart_and_history_removal() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().to_owned();
+        let mut db = init(directory.clone()).unwrap();
+        db.execute_batch("DROP TABLE clipboard_favorites; PRAGMA user_version=1;")
+            .unwrap();
+        capture(&mut db, Content::Text("Keep this".into()), || true).unwrap();
+        drop(db);
+
+        let db = init(directory.clone()).unwrap();
+        let before = parse_cursor(None, 0).unwrap();
+        let history = read_page(&db, List::History, "keep", before).unwrap();
+        let history_id = parse_id(&history[0].id).unwrap();
+        assert!(!history[0].favorite);
+        assert!(add_favorite(&db, history_id).unwrap());
+        assert!(!add_favorite(&db, history_id).unwrap());
+        assert!(read_page(&db, List::History, "keep", before).unwrap()[0].favorite);
+        delete_item(&db, List::History, history_id).unwrap();
+        db.execute("UPDATE clipboard_favorites SET last_seen_at=1", [])
+            .unwrap();
+        drop(db);
+
+        let mut db = init(directory).unwrap();
+        let favorites = read_page(&db, List::Favorites, "keep", before).unwrap();
+        assert_eq!(favorites.len(), 1);
+        let favorite_id = parse_id(&favorites[0].id).unwrap();
+        assert!(
+            matches!(get(&db, List::Favorites, favorite_id), Ok(Content::Text(text)) if text == "Keep this")
+        );
+        capture(&mut db, Content::Text("Keep this".into()), || true).unwrap();
+        delete_item(&db, List::Favorites, favorite_id).unwrap();
+        assert!(read_page(&db, List::Favorites, "", before)
+            .unwrap()
+            .is_empty());
+        let history = read_page(&db, List::History, "keep", before).unwrap();
+        assert_eq!(history.len(), 1);
+        assert!(!history[0].favorite);
+    }
+
+    #[test]
     fn stale_capture_is_rolled_back() {
         let root = tempfile::tempdir().unwrap();
         let mut db = init(root.path().to_owned()).unwrap();
         assert!(!capture(&mut db, Content::Text("queued".into()), || false).unwrap());
-        assert!(read_page(&db, "", (now() + 1, 100)).unwrap().is_empty());
+        assert!(read_page(&db, List::History, "", (now() + 1, 100))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -581,10 +746,10 @@ mod tests {
         let mut db = init(root.path().to_owned()).unwrap();
         capture(&mut db, Content::Text("Same".into()), || true).unwrap();
         capture(&mut db, Content::Text("Same".into()), || true).unwrap();
-        let page = read_page(&db, "same", (now() + 1, 100)).unwrap();
+        let page = read_page(&db, List::History, "same", (now() + 1, 100)).unwrap();
         assert_eq!(page.len(), 1);
         assert!(matches!(
-            get(&db, parse_id(&page[0].id).unwrap()).unwrap(),
+            get(&db, List::History, parse_id(&page[0].id).unwrap()).unwrap(),
             Content::Text(_)
         ));
         assert_eq!(

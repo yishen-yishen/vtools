@@ -702,6 +702,10 @@ mod tests {
         let results = snapshot.search("翻译", 20, &preferences);
         assert_eq!(results[0].kind, "plugin");
         assert_eq!(
+            snapshot.search("剪贴板收藏", 20, &preferences)[0].id,
+            "clipboard.favorites"
+        );
+        assert_eq!(
             snapshot.search("打开设置", 20, &preferences)[0].kind,
             "command"
         );

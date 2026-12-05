@@ -10,7 +10,7 @@ use tauri::{
     AppHandle, Manager, UriSchemeResponder,
 };
 
-use super::{get, parse_id, require, Content, History, View};
+use super::{get, parse_id, require, Content, History, List};
 use crate::core::AppError;
 
 static THUMBNAILS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -95,7 +95,11 @@ async fn resolve(
     if request.method() != Method::GET && request.method() != Method::HEAD {
         return Err(StatusCode::METHOD_NOT_ALLOWED);
     }
-    let mut parts = request.uri().path().trim_start_matches('/').split('-');
+    let key = request.uri().path().trim_start_matches('/');
+    let (list, key) = key
+        .strip_prefix("favorites-")
+        .map_or((List::History, key), |key| (List::Favorites, key));
+    let mut parts = key.split('-');
     let session = parts.next().ok_or(StatusCode::NOT_FOUND)?;
     if session.parse::<u64>().is_err() {
         return Err(StatusCode::NOT_FOUND);
@@ -106,17 +110,17 @@ async fn resolve(
     if parts.next().is_some() {
         return Err(StatusCode::NOT_FOUND);
     }
-    require(&app, session, View::Clipboard).map_err(|_| StatusCode::FORBIDDEN)?;
+    require(&app, session, list.view()).map_err(|_| StatusCode::FORBIDDEN)?;
     let session = session.to_owned();
     if source == "image" {
         let permit = THUMBNAILS
             .acquire()
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        require(&app, &session, View::Clipboard).map_err(|_| StatusCode::FORBIDDEN)?;
+        require(&app, &session, list.view()).map_err(|_| StatusCode::FORBIDDEN)?;
         let image = app
             .state::<History>()
-            .run(move |db| match get(db, id)? {
+            .run(move |db| match get(db, list, id)? {
                 Content::Image(bytes) => Ok(bytes),
                 _ => Err(AppError::NotFound),
             })
@@ -128,23 +132,23 @@ async fn resolve(
                 .await
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
         drop(permit);
-        require(&app, &session, View::Clipboard).map_err(|_| StatusCode::FORBIDDEN)?;
+        require(&app, &session, list.view()).map_err(|_| StatusCode::FORBIDDEN)?;
         return Ok(response);
     }
     let index = source.parse::<usize>().map_err(|_| StatusCode::NOT_FOUND)?;
     let file = app
         .state::<History>()
-        .run(move |db| match get(db, id)? {
+        .run(move |db| match get(db, list, id)? {
             Content::Files(paths) => paths.into_iter().nth(index).ok_or(AppError::NotFound),
             _ => Err(AppError::NotFound),
         })
         .await
         .map_err(|_| StatusCode::NOT_FOUND)?;
-    require(&app, &session, View::Clipboard).map_err(|_| StatusCode::FORBIDDEN)?;
+    require(&app, &session, list.view()).map_err(|_| StatusCode::FORBIDDEN)?;
     let response = tauri::async_runtime::spawn_blocking(move || read(Path::new(&file), request))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
-    require(&app, &session, View::Clipboard).map_err(|_| StatusCode::FORBIDDEN)?;
+    require(&app, &session, list.view()).map_err(|_| StatusCode::FORBIDDEN)?;
     Ok(response)
 }
 

@@ -537,6 +537,7 @@ mod tests {
     fn plugin_shortcuts_have_independent_edges_and_reject_duplicate_bindings() {
         let shortcuts = Shortcuts::default();
         let clipboard = parse("Ctrl+Shift+V").unwrap();
+        let favorites = parse("Ctrl+Shift+B").unwrap();
         let translation = parse("Alt+Shift+T").unwrap();
         {
             let mut state = shortcuts.0.lock().unwrap();
@@ -544,6 +545,23 @@ mod tests {
                 .saved
                 .plugin_shortcuts
                 .insert("clipboard.history".into(), "Ctrl+Shift+V".into());
+            state
+                .saved
+                .plugin_shortcuts
+                .insert("clipboard.favorites".into(), "Ctrl+Shift+B".into());
+            assert!(
+                state
+                    .saved
+                    .bindings()
+                    .any(|(view, key)| view == View::ClipboardFavorites
+                        && parse(key) == Ok(favorites))
+            );
+            assert_eq!(
+                state
+                    .saved
+                    .check_conflict(View::ClipboardFavorites, clipboard),
+                Err(AppError::HotkeyConflict)
+            );
             assert_eq!(
                 state.saved.check_conflict(View::Translation, clipboard),
                 Err(AppError::HotkeyConflict)
@@ -560,6 +578,7 @@ mod tests {
             );
             for (view, key) in [
                 (View::Clipboard, clipboard),
+                (View::ClipboardFavorites, favorites),
                 (View::Translation, translation),
             ] {
                 state.active.insert(
@@ -578,6 +597,10 @@ mod tests {
         assert_eq!(
             shortcuts.accept_edge(translation, ShortcutState::Pressed),
             Some(View::Translation)
+        );
+        assert_eq!(
+            shortcuts.accept_edge(favorites, ShortcutState::Pressed),
+            Some(View::ClipboardFavorites)
         );
         assert_eq!(
             shortcuts.accept_edge(clipboard, ShortcutState::Pressed),

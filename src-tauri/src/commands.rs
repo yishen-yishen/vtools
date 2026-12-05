@@ -361,9 +361,17 @@ pub(crate) async fn clipboard_query(
     session_id: String,
     text: String,
     cursor: Option<String>,
+    list: Option<plugins::clipboard::List>,
 ) -> Result<plugins::clipboard::Page, PublicError> {
     check_window(&caller, "launcher")?;
-    Ok(History::query(caller.app_handle().clone(), session_id, text, cursor).await?)
+    Ok(History::query(
+        caller.app_handle().clone(),
+        session_id,
+        text,
+        cursor,
+        list.unwrap_or_default(),
+    )
+    .await?)
 }
 
 #[tauri::command]
@@ -371,9 +379,16 @@ pub(crate) async fn clipboard_get(
     caller: WebviewWindow,
     session_id: String,
     id: String,
+    list: Option<plugins::clipboard::List>,
 ) -> Result<plugins::clipboard::Detail, PublicError> {
     check_window(&caller, "launcher")?;
-    Ok(History::detail(caller.app_handle().clone(), session_id, id).await?)
+    Ok(History::detail(
+        caller.app_handle().clone(),
+        session_id,
+        id,
+        list.unwrap_or_default(),
+    )
+    .await?)
 }
 
 #[tauri::command]
@@ -382,6 +397,7 @@ pub(crate) async fn clipboard_restore(
     session_id: String,
     request_id: u64,
     id: String,
+    list: Option<plugins::clipboard::List>,
     paste: Option<bool>,
 ) -> Result<plugins::clipboard::PasteOutcome, PublicError> {
     check_window(&caller, "launcher")?;
@@ -391,6 +407,7 @@ pub(crate) async fn clipboard_restore(
         request_id,
         id,
         paste.unwrap_or(false),
+        list.unwrap_or_default(),
     )
     .await?)
 }
@@ -401,9 +418,28 @@ pub(crate) async fn clipboard_delete(
     session_id: String,
     request_id: u64,
     id: String,
+    list: Option<plugins::clipboard::List>,
 ) -> Result<(), PublicError> {
     check_window(&caller, "launcher")?;
-    Ok(History::delete(caller.app_handle().clone(), session_id, request_id, id).await?)
+    Ok(History::delete(
+        caller.app_handle().clone(),
+        session_id,
+        request_id,
+        id,
+        list.unwrap_or_default(),
+    )
+    .await?)
+}
+
+#[tauri::command]
+pub(crate) async fn clipboard_add_favorite(
+    caller: WebviewWindow,
+    session_id: String,
+    request_id: u64,
+    id: String,
+) -> Result<(), PublicError> {
+    check_window(&caller, "launcher")?;
+    Ok(History::add_favorite(caller.app_handle().clone(), session_id, request_id, id).await?)
 }
 
 #[tauri::command]
@@ -486,6 +522,7 @@ mod tests {
             "allow-result-execute",
             "allow-translation-submit",
             "allow-clipboard-get",
+            "allow-clipboard-add-favorite",
         ] {
             assert!(launcher.iter().any(|permission| permission == command));
             assert!(!settings.iter().any(|permission| permission == command));

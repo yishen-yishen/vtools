@@ -4,7 +4,7 @@ export interface LauncherSnapshot {
   sessionId: string | null
   state: 'hidden' | 'showing' | 'visible' | 'hiding'
   stateVersion: number
-  view: 'search' | 'translation' | 'clipboard'
+  view: 'search' | 'translation' | 'clipboard' | 'clipboardFavorites'
   theme: 'system'
   configRevision: number
   glass: boolean
@@ -43,8 +43,11 @@ export interface PluginPreferences {
   targetLanguage: string
 }
 
+export type ClipboardList = 'history' | 'favorites'
+
 export interface CaptureStatus {
   revision: number
+  favoritesRevision: number
   phase: 'starting' | 'recording' | 'permission' | 'unavailable' | 'storageError'
 }
 
@@ -53,6 +56,7 @@ export interface ClipboardItem {
   kind: 'text' | 'image' | 'files'
   preview: string
   lastSeenAt: number
+  favorite: boolean
 }
 
 interface ClipboardPage {
@@ -163,14 +167,16 @@ export const ipc = {
     invoke<void>('translation_cancel', { sessionId, requestId }),
   copyTranslation: (sessionId: string, requestId: number) =>
     invoke<void>('translation_copy', { sessionId, requestId }),
-  clipboardPage: (sessionId: string, text: string, cursor?: string) =>
-    invoke<ClipboardPage>('clipboard_query', { sessionId, text, cursor }),
-  clipboardDetail: (sessionId: string, id: string) =>
-    invoke<ClipboardDetail>('clipboard_get', { sessionId, id }),
-  restoreClipboard: (sessionId: string, requestId: number, id: string, paste = false) =>
-    invoke<'pasted' | 'copied' | 'permissionRequired'>('clipboard_restore', { sessionId, requestId, id, paste }),
-  deleteClipboard: (sessionId: string, requestId: number, id: string) =>
-    invoke<void>('clipboard_delete', { sessionId, requestId, id }),
+  clipboardPage: (sessionId: string, text: string, list: ClipboardList, cursor?: string) =>
+    invoke<ClipboardPage>('clipboard_query', { sessionId, text, list, cursor }),
+  clipboardDetail: (sessionId: string, id: string, list: ClipboardList) =>
+    invoke<ClipboardDetail>('clipboard_get', { sessionId, id, list }),
+  restoreClipboard: (sessionId: string, requestId: number, id: string, paste: boolean, list: ClipboardList) =>
+    invoke<'pasted' | 'copied' | 'permissionRequired'>('clipboard_restore', { sessionId, requestId, id, paste, list }),
+  deleteClipboard: (sessionId: string, requestId: number, id: string, list: ClipboardList) =>
+    invoke<void>('clipboard_delete', { sessionId, requestId, id, list }),
+  addClipboardFavorite: (sessionId: string, requestId: number, id: string) =>
+    invoke<void>('clipboard_add_favorite', { sessionId, requestId, id }),
   clearClipboard: () => invoke<number>('clipboard_clear'),
   clipboardPermissions: () => invoke<CaptureStatus>('clipboard_check_permission'),
 }

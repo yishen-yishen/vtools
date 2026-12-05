@@ -1,13 +1,19 @@
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { subscribe } from '../services/events'
-import { describeError, ipc, type CaptureStatus, type ClipboardDetail, type ClipboardItem } from '../services/ipc'
+import { describeError, ipc, type CaptureStatus, type ClipboardDetail, type ClipboardItem, type ClipboardList } from '../services/ipc'
 import { launcherAction } from '../windows/launcher/keyboard'
 
 const kindLabels = { text: '文本', image: '图片', files: '文件' }
 const date = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
-export function ClipboardView({ sessionId, sequence: request }: { sessionId: string; sequence: RefObject<number> }) {
+export function ClipboardView({ sessionId, sequence: request, list }: {
+  sessionId: string
+  sequence: RefObject<number>
+  list: ClipboardList
+}) {
+  const isFavorites = list === 'favorites'
+  const searchLabel = isFavorites ? '搜索剪贴板收藏' : '搜索剪贴板历史'
   const input = useRef<HTMLInputElement>(null)
   const composition = useRef(false)
   const [query, setQuery] = useState('')
@@ -28,14 +34,14 @@ export function ClipboardView({ sessionId, sequence: request }: { sessionId: str
     input.current?.focus()
     return subscribe<CaptureStatus>('clipboard://changed', (incoming) => {
       setStatus(incoming)
-      setRevision((previous) => Math.max(incoming.revision, previous))
+      setRevision((previous) => Math.max(isFavorites ? incoming.favoritesRevision : incoming.revision, previous))
     })
-  }, [])
+  }, [isFavorites])
 
   useEffect(() => {
     let live = true
     const timer = window.setTimeout(() => {
-      void ipc.clipboardPage(sessionId, query).then((page) => {
+      void ipc.clipboardPage(sessionId, query, list).then((page) => {
         if (!live) return
         setItems(page.items)
         setStatus(page.status)
@@ -43,7 +49,7 @@ export function ClipboardView({ sessionId, sequence: request }: { sessionId: str
       }).catch((failure) => { if (live) setError(describeError(failure)) })
     }, 30)
     return () => { live = false; window.clearTimeout(timer) }
-  }, [sessionId, query, revision])
+  }, [sessionId, query, list, revision])
 
   async function operation(work: () => Promise<void>) {
     if (pending.current) return
@@ -58,7 +64,7 @@ export function ClipboardView({ sessionId, sequence: request }: { sessionId: str
 
   function restore(item: ClipboardItem, paste: boolean) {
     void operation(async () => {
-      const result = await ipc.restoreClipboard(sessionId, ++request.current, item.id, paste)
+      const result = await ipc.restoreClipboard(sessionId, ++request.current, item.id, paste, list)
       if (paste && result === 'permissionRequired') {
         setNotice('已写入剪贴板。macOS 暂未向当前 VTools 进程开放自动粘贴。若系统设置已授权，请退出并重新启动 VTools 后再试。')
       } else if (paste && result === 'copied') {
@@ -88,18 +94,18 @@ export function ClipboardView({ sessionId, sequence: request }: { sessionId: str
         document.getElementById(`clip-${next.id}`)?.scrollIntoView({ block: 'nearest' })
       }
     }}>
-      <label className="sr-only" htmlFor="clipboard-filter">搜索剪贴板历史</label>
-      <input id="clipboard-filter" ref={input} type="search" placeholder="搜索剪贴板历史"
+      <label className="sr-only" htmlFor="clipboard-filter">{searchLabel}</label>
+      <input id="clipboard-filter" ref={input} type="search" placeholder={searchLabel}
         role="combobox" aria-expanded={items.length > 0} aria-controls="clipboard-items"
         aria-activedescendant={active ? `clip-${active.id}` : undefined}
         onCompositionStart={() => { composition.current = true }} onCompositionEnd={() => { composition.current = false }}
         value={query} maxLength={100} onChange={(event) => { setQuery(event.target.value); setPreviewId(undefined) }} />
-      {status && status.phase !== 'recording' && status.phase !== 'starting' && <p className="help" role="status">
+      {!isFavorites && status && status.phase !== 'recording' && status.phase !== 'starting' && <p className="help" role="status">
         {status.phase === 'permission' ? '请在系统隐私设置中允许访问剪贴板。'
           : '剪贴板采集暂不可用。'}
         {' '}<button className="text-button" type="button" onClick={() => void ipc.openSettings(sessionId)}>打开设置</button>
       </p>}
-      <ul id="clipboard-items" className="action-list clipboard-list" role="listbox" aria-label="历史条目">
+      <ul id="clipboard-items" className="action-list clipboard-list" role="listbox" aria-label={isFavorites ? '收藏条目' : '历史条目'}>
         {items.map((item) => (
           <li id={`clip-${item.id}`} className="action-row" key={item.id} role="option"
             aria-selected={item.id === active?.id}
@@ -107,36 +113,43 @@ export function ClipboardView({ sessionId, sequence: request }: { sessionId: str
             onDoubleClick={() => restore(item, true)}>
             <span className="result-subtitle">{kindLabels[item.kind]}</span>
             {item.kind === 'image'
-              ? <ClipboardThumbnail sessionId={sessionId} id={item.id} />
+              ? <ClipboardThumbnail sessionId={sessionId} id={item.id} list={list} />
               : <span className="result-title">{item.preview}</span>}
             <time className="result-time" dateTime={new Date(item.lastSeenAt).toISOString()}>{date.format(item.lastSeenAt)}</time>
           </li>
         ))}
       </ul>
-      {items.length === 0 && <p className="help">没有匹配的历史条目</p>}
+      {items.length === 0 && <p className="help">{isFavorites ? '没有匹配的收藏条目' : '没有匹配的历史条目'}</p>}
       {cursor && <button type="button" className="plugin-button" onClick={() => void operation(async () => {
         try {
-          const page = await ipc.clipboardPage(sessionId, query, cursor)
+          const page = await ipc.clipboardPage(sessionId, query, list, cursor)
           setItems((existing) => [...existing, ...page.items])
           setCursor(page.cursor)
         } catch (failure) {
           if (typeof failure === 'object' && failure !== null && 'code' in failure && failure.code === 'STALE_REVISION') {
-            const page = await ipc.clipboardPage(sessionId, query)
+            const page = await ipc.clipboardPage(sessionId, query, list)
             setItems(page.items)
             setCursor(page.cursor)
           } else throw failure
         }
       })}>加载更多</button>}
       {previewed && (
-        <ClipboardPreview key={previewed.id} sessionId={sessionId} id={previewed.id} onClose={() => setPreviewId(undefined)} />
+        <ClipboardPreview key={previewed.id} sessionId={sessionId} id={previewed.id} list={list} onClose={() => setPreviewId(undefined)} />
       )}
       {active && <div className="plugin-actions">
         {!previewed && active.kind === 'files' && <button type="button" className="plugin-button" disabled={busy}
           onClick={() => selectItem(active)}>预览</button>}
+        {!isFavorites && <button type="button" className="plugin-button" disabled={busy || active.favorite}
+          onClick={() => void operation(async () => {
+            await ipc.addClipboardFavorite(sessionId, ++request.current, active.id)
+            setItems((existing) => existing.map((item) => item.id === active.id ? { ...item, favorite: true } : item))
+            setNotice('已添加到收藏。')
+          })}>{active.favorite ? '已收藏' : '添加到收藏'}</button>}
         <button type="button" className="plugin-button" disabled={busy} onClick={() => void operation(async () => {
-          await ipc.deleteClipboard(sessionId, ++request.current, active.id)
+          await ipc.deleteClipboard(sessionId, ++request.current, active.id, list)
+          setItems((existing) => existing.filter((item) => item.id !== active.id))
           setPreviewId(undefined)
-        })}>删除</button>
+        })}>{isFavorites ? '移除收藏' : '删除'}</button>
         <button type="button" className="plugin-button" disabled={busy} onClick={() => restore(active, false)}>写入剪贴板</button>
         <button type="button" className="plugin-button primary" disabled={busy} onClick={() => restore(active, true)}>粘贴</button>
       </div>}
@@ -146,28 +159,33 @@ export function ClipboardView({ sessionId, sequence: request }: { sessionId: str
   )
 }
 
-function ClipboardThumbnail({ sessionId, id }: { sessionId: string; id: string }) {
+function previewUrl(list: ClipboardList, sessionId: string, id: string, source: string | number) {
+  const prefix = list === 'favorites' ? 'favorites-' : ''
+  return convertFileSrc(`${prefix}${sessionId}-${id}-${source}`, 'clipboard-preview')
+}
+
+function ClipboardThumbnail({ sessionId, id, list }: { sessionId: string; id: string; list: ClipboardList }) {
   const [failed, setFailed] = useState(false)
   return failed
     ? <span className="result-title">图片预览不可用</span>
     : <span className="clipboard-thumbnail">
-      <img alt="剪贴板历史图片" src={convertFileSrc(`${sessionId}-${id}-image`, 'clipboard-preview')}
+      <img alt="剪贴板历史图片" src={previewUrl(list, sessionId, id, 'image')}
         loading="lazy" decoding="async" onError={() => setFailed(true)} />
     </span>
 }
 
-function ClipboardPreview({ sessionId, id, onClose }: { sessionId: string; id: string; onClose: () => void }) {
+function ClipboardPreview({ sessionId, id, list, onClose }: { sessionId: string; id: string; list: ClipboardList; onClose: () => void }) {
   const [detail, setDetail] = useState<ClipboardDetail>()
   const [error, setError] = useState('')
   useEffect(() => {
     let live = true
-    void ipc.clipboardDetail(sessionId, id).then((data) => {
+    void ipc.clipboardDetail(sessionId, id, list).then((data) => {
       if (live) setDetail(data)
     }).catch((failure) => {
       if (live) setError(describeError(failure))
     })
     return () => { live = false }
-  }, [sessionId, id])
+  }, [sessionId, id, list])
 
   return (
     <section className="clipboard-detail" aria-label="剪贴板预览">
@@ -177,17 +195,17 @@ function ClipboardPreview({ sessionId, id, onClose }: { sessionId: string; id: s
       </div>
       {error ? <p className="message error" role="alert">{error}</p>
         : !detail ? <p className="help" role="status">正在加载…</p>
-        : detail.kind === 'files' ? <FilePreview files={detail.value} sessionId={sessionId} id={id} /> : null}
+        : detail.kind === 'files' ? <FilePreview files={detail.value} sessionId={sessionId} id={id} list={list} /> : null}
     </section>
   )
 }
 
-function FilePreview({ files, sessionId, id }: { files: Extract<ClipboardDetail, { kind: 'files' }>['value']; sessionId: string; id: string }) {
+function FilePreview({ files, sessionId, id, list }: { list: ClipboardList; files: Extract<ClipboardDetail, { kind: 'files' }>['value']; sessionId: string; id: string }) {
   const [selected, setSelected] = useState(() => Math.max(0, files.findIndex((file) => file.kind)))
   const [failed, setFailed] = useState(false)
   const file = files[selected]
   if (!file) return null
-  const src = convertFileSrc(`${sessionId}-${id}-${selected}`, 'clipboard-preview')
+  const src = previewUrl(list, sessionId, id, selected)
   return (
     <>
       {files.length > 1 ? <select aria-label="选择要预览的文件" value={selected} onChange={(event) => {
