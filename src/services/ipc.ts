@@ -30,6 +30,7 @@ export interface Settings {
 export interface PluginShortcut {
   id: string
   title: string
+  keywords: string[]
   enabled: boolean
   shortcut: string | null
   registered: boolean

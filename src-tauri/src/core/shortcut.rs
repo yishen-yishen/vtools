@@ -84,6 +84,7 @@ pub(crate) struct Patch {
 struct PluginShortcut {
     id: &'static str,
     title: &'static str,
+    keywords: &'static [&'static str],
     enabled: bool,
     shortcut: Option<String>,
     registered: bool,
@@ -430,6 +431,7 @@ impl State {
                     Some(PluginShortcut {
                         id: command.id,
                         title: command.title,
+                        keywords: command.aliases,
                         enabled: self.saved.plugins.allows(view),
                         shortcut: self.saved.plugin_shortcuts.get(command.id).cloned(),
                         registered: self.active.contains_key(&view),

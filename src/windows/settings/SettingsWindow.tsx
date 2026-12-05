@@ -137,12 +137,12 @@ function ShortcutSetting({ settings, onSave, onRefresh }: SettingProps) {
 function PluginShortcuts({ settings, onSave, onRefresh }: SettingProps & { settings: Settings }) {
   return (
     <section className="settings-card" aria-labelledby="plugin-shortcuts-title">
-      <h2 id="plugin-shortcuts-title">快捷键</h2>
       {settings.pluginShortcuts.map((command) => (
         <div className="plugin-shortcut-row" key={command.id}>
           <ShortcutRecorder id={command.id} title={command.title} shortcut={command.shortcut}
             registered={command.registered} onRefresh={onRefresh}
             label={<div><span className="settings-label">{command.title}</span>
+              <p className="settings-description">搜索关键词：{command.keywords.join('、')}</p>
               {!command.enabled && <span className="settings-description">命令已停用</span>}</div>}
             save={async (value) => onSave(await ipc.updatePluginShortcut(settings.revision, command.id, value))} />
         </div>
