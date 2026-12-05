@@ -6,7 +6,7 @@ import { describeError, ipc, type AppStatus, type CaptureStatus, type PluginPref
 
 const pages = [
   { id: 'general', title: '通用' },
-  { id: 'plugins', title: '插件' },
+  { id: 'plugins', title: '插件与命令' },
   { id: 'about', title: '关于' },
 ] as const
 

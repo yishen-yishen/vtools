@@ -259,10 +259,10 @@ pub(crate) fn run() {
                                 return;
                             }
                             let launcher = handle.state::<Launcher>();
-                            let result = if view == super::window::View::Search {
-                                launcher.toggle(&handle)
-                            } else {
-                                launcher.open_plugin(&handle, view)
+                            let result = match view {
+                                super::window::View::Search => launcher.toggle(&handle),
+                                super::window::View::Shutdown => commands::shutdown(&handle, None),
+                                _ => launcher.open_plugin(&handle, view),
                             };
                             if let Err(code) = result {
                                 tracing::warn!(?code, "hotkey action failed");

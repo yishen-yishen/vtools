@@ -582,10 +582,9 @@ impl Snapshot {
 fn command_result(command: &crate::plugins::Command) -> SearchResult {
     SearchResult {
         id: command.id.to_owned(),
-        kind: if command.view.is_some() {
-            "plugin"
-        } else {
-            "command"
+        kind: match command.view {
+            None | Some(super::window::View::Shutdown) => "command",
+            Some(_) => "plugin",
         },
         provider_id: "commands",
         title: command.title.to_owned(),
@@ -698,6 +697,11 @@ mod tests {
     fn empty_search_has_no_commands_and_plugin_hits_have_their_own_category() {
         let snapshot = Snapshot::default();
         let preferences = crate::plugins::Preferences::default();
+        for keyword in ["gj", "关机", "guanji"] {
+            let matches = snapshot.search(keyword, 20, &preferences);
+            assert_eq!(matches[0].id, "command:shutdown");
+            assert_eq!(matches[0].kind, "command");
+        }
         assert!(snapshot.search("  ", 20, &preferences).is_empty());
         let results = snapshot.search("翻译", 20, &preferences);
         assert_eq!(results[0].kind, "plugin");

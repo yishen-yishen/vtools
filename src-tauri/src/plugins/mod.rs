@@ -46,7 +46,7 @@ impl Preferences {
 
     pub fn allows(&self, view: View) -> bool {
         match view {
-            View::Search | View::Clipboard | View::ClipboardFavorites => true,
+            View::Search | View::Clipboard | View::ClipboardFavorites | View::Shutdown => true,
             View::Translation => self.translation_enabled,
         }
     }
@@ -65,6 +65,12 @@ pub(crate) const COMMANDS: &[Command] = &[
         title: "打开设置",
         aliases: &["设置", "settings", "preferences"],
         view: None,
+    },
+    Command {
+        id: "command:shutdown",
+        title: "关机",
+        aliases: &["gj", "关机", "guanji"],
+        view: Some(View::Shutdown),
     },
     Command {
         id: "translation.open",

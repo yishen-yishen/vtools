@@ -157,3 +157,33 @@ pub(crate) fn set_glass(window: &WebviewWindow, was_enabled: bool, requested: bo
     )
     .is_ok()
 }
+
+pub(crate) fn request_shutdown() -> AppResult<()> {
+    use objc2_core_services::{
+        kAECanInteract, kAEDefaultTimeout, kAENoReply, kAEShutDown, kAnyTransactionID,
+        kAutoGenerateReturnID, kCoreEventClass, AESendMessage,
+    };
+    use objc2_foundation::{NSAppleEventDescriptor, NSString};
+
+    let target = NSAppleEventDescriptor::descriptorWithBundleIdentifier(&NSString::from_str(
+        "com.apple.loginwindow",
+    ));
+    let event = NSAppleEventDescriptor::appleEventWithEventClass_eventID_targetDescriptor_returnID_transactionID(
+        kCoreEventClass, kAEShutDown, Some(&target), kAutoGenerateReturnID as i16, kAnyTransactionID,
+    );
+    // The descriptor owns the event for the duration of the call. The Apple
+    // SDK permits a null reply buffer when no reply is requested.
+    let code = unsafe {
+        AESendMessage(
+            event.aeDesc(),
+            std::ptr::null_mut(),
+            (kAENoReply | kAECanInteract) as i32,
+            kAEDefaultTimeout.into(),
+        )
+    };
+    if code != 0 {
+        tracing::warn!(code, "system shutdown request failed");
+        return Err(AppError::Unavailable);
+    }
+    Ok(())
+}

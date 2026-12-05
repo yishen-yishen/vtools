@@ -83,9 +83,10 @@ function PluginFrame({ id, glass, view, sequence }: { id: string; glass: boolean
     }}>
       <header className="plugin-header">
         <button type="button" className="plugin-button" onClick={back} aria-label="返回搜索">←</button>
-        <h1>{view === 'translation' ? '翻译' : view === 'clipboardFavorites' ? '剪贴板收藏' : '剪贴板历史'}</h1>
+        <h1>{{ translation: '翻译', clipboardFavorites: '剪贴板收藏', clipboard: '剪贴板历史' }[view]}</h1>
       </header>
-      {view === 'translation' ? <TranslationView sessionId={id} sequence={sequence} /> : <ClipboardView key={view} sessionId={id} sequence={sequence} list={view === 'clipboardFavorites' ? 'favorites' : 'history'} />}
+      {view === 'translation' ? <TranslationView sessionId={id} sequence={sequence} />
+        : <ClipboardView key={view} sessionId={id} sequence={sequence} list={view === 'clipboardFavorites' ? 'favorites' : 'history'} />}
       {error && <p className="message error" role="alert">{error}</p>}
     </main>
   )

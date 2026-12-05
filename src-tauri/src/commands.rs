@@ -1,4 +1,4 @@
-use tauri::{Emitter, EventTarget, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
 
 use crate::core::PublicError;
 use crate::core::{
@@ -174,6 +174,15 @@ pub(crate) async fn result_execute(
             open_settings(handle, Some(session_id)).await?;
             Ok("executed")
         }
+        Authorized::View(View::Shutdown) => {
+            on_main(handle, move |app| {
+                app.state::<Launcher>()
+                    .require_view(&session_id, View::Search)?;
+                shutdown(app, Some(&session_id))
+            })
+            .await?;
+            Ok("executed")
+        }
         Authorized::View(view) => {
             on_main(handle, move |app| {
                 crate::plugins::require(app, &session_id, View::Search)?;
@@ -229,6 +238,11 @@ pub(crate) async fn launcher_back(
             .set_view(app, &session_id, View::Search)
     })
     .await?)
+}
+
+pub(crate) fn shutdown(app: &AppHandle, session_id: Option<&str>) -> AppResult<()> {
+    crate::platform::request_shutdown()?;
+    app.state::<Launcher>().hide(app, session_id, false)
 }
 
 #[derive(serde::Serialize)]

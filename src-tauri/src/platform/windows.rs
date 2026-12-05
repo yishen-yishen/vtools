@@ -161,3 +161,28 @@ pub(crate) fn set_glass(window: &WebviewWindow, was_enabled: bool, requested: bo
     };
     enabled && applied.is_ok()
 }
+
+pub(crate) fn request_shutdown() -> AppResult<()> {
+    use std::{
+        ffi::OsString,
+        os::windows::{ffi::OsStringExt, process::CommandExt},
+        path::PathBuf,
+        process::Command,
+    };
+    use windows::Win32::System::{
+        SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW,
+    };
+
+    let mut directory = [0u16; 260];
+    let length = unsafe { GetSystemDirectoryW(Some(&mut directory)) } as usize;
+    if length == 0 || length >= directory.len() {
+        return Err(AppError::Unavailable);
+    }
+    let program = PathBuf::from(OsString::from_wide(&directory[..length])).join("shutdown.exe");
+    let status = Command::new(program)
+        .args(["/s", "/t", "0"])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .map_err(|_| AppError::Unavailable)?;
+    status.success().then_some(()).ok_or(AppError::Unavailable)
+}
