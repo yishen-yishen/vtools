@@ -1,8 +1,11 @@
+mod accessibility;
+
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSRunningApplication, NSWindow,
     NSWindowCollectionBehavior, NSWorkspace,
 };
+use objc2_core_graphics::{CGEvent, CGEventFlags, CGPreflightPostEventAccess};
 use tauri::WebviewWindow;
 use window_vibrancy::{
     apply_vibrancy, clear_vibrancy, NSVisualEffectMaterial, NSVisualEffectState,
@@ -10,6 +13,7 @@ use window_vibrancy::{
 
 use crate::core::{AppError, AppResult};
 
+#[derive(Clone)]
 pub(crate) struct Foreground {
     pid: i32,
     launched_at: f64,
@@ -37,8 +41,67 @@ pub(crate) fn restore_foreground(target: Foreground) {
             .launchDate()
             .is_some_and(|date| date.timeIntervalSinceReferenceDate() == target.launched_at)
     {
-        app.activateWithOptions(NSApplicationActivationOptions::empty());
+        let options = NSApplicationActivationOptions::empty();
+        if let Some(main) = MainThreadMarker::new() {
+            NSApplication::sharedApplication(main).yieldActivationToApplication(&app);
+            if app.activateFromApplication_options(
+                &NSRunningApplication::currentApplication(),
+                options,
+            ) {
+                return;
+            }
+        }
+        let _ = app.activateWithOptions(options);
     }
+}
+
+pub(crate) fn request_paste_access() -> bool {
+    let post_event = CGPreflightPostEventAccess();
+    let accessibility = accessibility::trusted();
+    tracing::debug!(
+        post_event,
+        accessibility,
+        "automatic paste permission check"
+    );
+    post_event || accessibility || accessibility::request_access()
+}
+
+pub(crate) fn paste_if_focused(target: &Foreground, sequence: u64) -> AppResult<bool> {
+    let target_is_frontmost = || {
+        capture_foreground().is_some_and(|current| {
+            current.pid == target.pid && current.launched_at == target.launched_at
+        })
+    };
+    if !target_is_frontmost() {
+        return Ok(false);
+    }
+    let clipboard_is_current = || super::clipboard::sequence() == sequence;
+    if !clipboard_is_current() {
+        return Err(AppError::ClipboardBusy);
+    }
+    if !CGPreflightPostEventAccess() {
+        if !accessibility::trusted() {
+            return Err(AppError::PermissionDenied);
+        }
+        let pasted = accessibility::paste_menu_command(target.pid, || {
+            target_is_frontmost() && clipboard_is_current()
+        });
+        tracing::debug!(pasted, "attempted accessibility paste menu action");
+        return if pasted {
+            Ok(true)
+        } else {
+            Err(AppError::Unavailable)
+        };
+    }
+    const ANSI_V: u16 = 9;
+    let down = CGEvent::new_keyboard_event(None, ANSI_V, true).ok_or(AppError::Unavailable)?;
+    let up = CGEvent::new_keyboard_event(None, ANSI_V, false).ok_or(AppError::Unavailable)?;
+    for event in [&*down, &*up] {
+        CGEvent::set_flags(Some(event), CGEventFlags::MaskCommand);
+        CGEvent::post_to_pid(target.pid, Some(event));
+    }
+    tracing::debug!(pid = target.pid, "posted paste shortcut");
+    Ok(true)
 }
 
 pub(crate) fn still_owns_focus(window: &WebviewWindow) -> bool {

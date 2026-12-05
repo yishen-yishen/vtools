@@ -258,7 +258,13 @@ button:focus-visible, .settings input:focus-visible, .settings select:focus-visi
 .translation-output, .clipboard-detail { margin-top: 12px; border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
 .translation-output .plugin-actions { margin-top: 0; align-items: center; justify-content: space-between; }
 .clipboard-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; user-select: text; }
-.clipboard-detail img { max-height: 210px; max-width: 100%; margin-inline: auto; object-fit: contain; }
+.clipboard-detail { max-height: 230px; overflow: auto; }
+.clipboard-preview-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.clipboard-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clipboard-detail img, .clipboard-detail video { max-height: 185px; max-width: 100%; margin: 6px auto 0; object-fit: contain; }
+.clipboard-detail audio { width: 100%; margin-top: 6px; }
+.clipboard-thumbnail { display: flex; height: 96px; min-width: 0; padding-block: 4px; }
+.clipboard-thumbnail img { max-height: 100%; max-width: min(100%, 210px); object-fit: contain; object-position: left center; }
 .clipboard-list { max-height: 270px; overflow: auto; margin: 8px -7px; }
 .result-time { color: var(--muted); font-size: 12px; white-space: nowrap; margin-left: auto; }
 .preference-form fieldset { margin: 12px 0; border-top: 1px solid var(--border); padding-top: 7px; }

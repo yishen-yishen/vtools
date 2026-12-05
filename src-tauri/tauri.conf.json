@@ -13,7 +13,7 @@
     "windows": [{ "label": "launcher", "create": false }],
     "security": {
       "capabilities": ["launcher", "settings"],
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; script-src 'self'; style-src 'self'; img-src 'self' data: blob: app-icon: http://app-icon.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; script-src 'self'; style-src 'self'; img-src 'self' data: blob: app-icon: http://app-icon.localhost clipboard-preview: http://clipboard-preview.localhost; media-src clipboard-preview: http://clipboard-preview.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
   "bundle": {

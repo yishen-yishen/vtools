@@ -382,9 +382,17 @@ pub(crate) async fn clipboard_restore(
     session_id: String,
     request_id: u64,
     id: String,
-) -> Result<(), PublicError> {
+    paste: Option<bool>,
+) -> Result<plugins::clipboard::PasteOutcome, PublicError> {
     check_window(&caller, "launcher")?;
-    Ok(History::restore(caller.app_handle().clone(), session_id, request_id, id).await?)
+    Ok(History::restore(
+        caller.app_handle().clone(),
+        session_id,
+        request_id,
+        id,
+        paste.unwrap_or(false),
+    )
+    .await?)
 }
 
 #[tauri::command]

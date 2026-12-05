@@ -4,17 +4,23 @@ use windows::Win32::{
     Graphics::Dwm::{
         DwmSetWindowAttribute, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
     },
+    UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+    },
     UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, IsWindow,
-        SetForegroundWindow, SM_REMOTESESSION,
+        GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
+        IsWindow, SetForegroundWindow, GUITHREADINFO, SM_REMOTESESSION,
     },
 };
 
 use crate::core::{AppError, AppResult};
 
+#[derive(Clone)]
 pub(crate) struct Foreground {
     hwnd: isize,
     pid: u32,
+    focused_control: Option<isize>,
 }
 
 pub(crate) fn capture_foreground() -> Option<Foreground> {
@@ -22,12 +28,21 @@ pub(crate) fn capture_foreground() -> Option<Foreground> {
     unsafe {
         let window = GetForegroundWindow();
         let mut pid = 0;
-        if GetWindowThreadProcessId(window, Some(&mut pid)) == 0 || pid == std::process::id() {
+        let thread = GetWindowThreadProcessId(window, Some(&mut pid));
+        if thread == 0 || pid == std::process::id() {
             return None;
         }
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let focused_control = (GetGUIThreadInfo(thread, &mut info).is_ok()
+            && !info.hwndFocus.0.is_null())
+        .then_some(info.hwndFocus.0 as isize);
         Some(Foreground {
             hwnd: window.0 as isize,
             pid,
+            focused_control,
         })
     }
 }
@@ -43,6 +58,57 @@ pub(crate) fn restore_foreground(target: Foreground) {
         {
             let _ = SetForegroundWindow(window);
         }
+    }
+}
+
+pub(crate) fn request_paste_access() -> bool {
+    true
+}
+
+pub(crate) fn paste_if_focused(target: &Foreground, sequence: u64) -> AppResult<bool> {
+    if !capture_foreground().is_some_and(|current| {
+        current.hwnd == target.hwnd
+            && current.pid == target.pid
+            && target
+                .focused_control
+                .is_none_or(|control| current.focused_control == Some(control))
+    }) {
+        return Ok(false);
+    }
+    // Wait for physical modifiers from the launch shortcut to be released.
+    if [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+        .iter()
+        .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 })
+    {
+        return Ok(false);
+    }
+    let event = |key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let input = [
+        event(VK_CONTROL, KEYBD_EVENT_FLAGS(0)),
+        event(VK_V, KEYBD_EVENT_FLAGS(0)),
+        event(VK_V, KEYEVENTF_KEYUP),
+        event(VK_CONTROL, KEYEVENTF_KEYUP),
+    ];
+    if unsafe { GetForegroundWindow() } != HWND(target.hwnd as *mut _) {
+        return Ok(false);
+    }
+    if super::clipboard::sequence() != sequence {
+        return Err(AppError::ClipboardBusy);
+    }
+    let sent = unsafe { SendInput(&input, std::mem::size_of::<INPUT>() as i32) };
+    if sent == input.len() as u32 {
+        Ok(true)
+    } else {
+        Err(AppError::Unavailable)
     }
 }
 

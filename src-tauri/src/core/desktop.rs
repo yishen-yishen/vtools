@@ -284,6 +284,25 @@ pub(crate) fn run() {
                 );
             }
         })
+        .register_asynchronous_uri_scheme_protocol(
+            "clipboard-preview",
+            |context, request, responder| {
+                if context.webview_label() == "launcher" {
+                    crate::plugins::clipboard::preview::serve(
+                        context.app_handle().clone(),
+                        request,
+                        responder,
+                    );
+                } else {
+                    responder.respond(
+                        tauri::http::Response::builder()
+                            .status(403)
+                            .body(Vec::new())
+                            .unwrap(),
+                    );
+                }
+            },
+        )
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .app_name("io.vtools.launcher")

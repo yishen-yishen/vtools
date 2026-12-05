@@ -171,7 +171,7 @@ impl Service {
                 task.copied = false;
             }
         }
-        outcome
+        outcome.map(|_| ())
     }
 }
 

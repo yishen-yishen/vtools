@@ -28,6 +28,18 @@ pub(crate) struct Sample {
 }
 
 fn normalize_image(bytes: &[u8], format: image::ImageFormat) -> crate::core::AppResult<Vec<u8>> {
+    png(decode_image(bytes, format)?)
+}
+
+pub(crate) fn thumbnail(bytes: &[u8]) -> crate::core::AppResult<Vec<u8>> {
+    let image = decode_image(bytes, image::ImageFormat::Png)?;
+    png(image.thumbnail(384, 192))
+}
+
+fn decode_image(
+    bytes: &[u8],
+    format: image::ImageFormat,
+) -> crate::core::AppResult<image::DynamicImage> {
     use crate::core::AppError;
     if bytes.len() > MAX_IMAGE {
         return Err(AppError::InvalidInput);
@@ -38,8 +50,7 @@ fn normalize_image(bytes: &[u8], format: image::ImageFormat) -> crate::core::App
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().map_err(|_| AppError::Unavailable)?;
-    png(image)
+    reader.decode().map_err(|_| AppError::Unavailable)
 }
 
 fn png(image: image::DynamicImage) -> crate::core::AppResult<Vec<u8>> {

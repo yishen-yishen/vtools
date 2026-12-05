@@ -204,7 +204,11 @@ impl Drop for Block {
     }
 }
 
-pub(crate) async fn write(app: AppHandle, content: Content) -> AppResult<()> {
+pub(crate) fn sequence() -> u64 {
+    unsafe { u64::from(GetClipboardSequenceNumber()) }
+}
+
+pub(crate) async fn write(app: AppHandle, content: Content) -> AppResult<u64> {
     let window = app
         .get_webview_window("launcher")
         .ok_or(AppError::Unavailable)?;
@@ -229,7 +233,8 @@ pub(crate) async fn write(app: AppHandle, content: Content) -> AppResult<()> {
         marker.transfer(formats[0])?;
         no_history.transfer(formats[1])?;
         no_cloud.transfer(formats[2])?;
-        data.transfer(kind)
+        data.transfer(kind)?;
+        Ok(sequence())
     })
     .await
     .map_err(|_| AppError::Internal)?

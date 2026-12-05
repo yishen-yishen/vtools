@@ -118,7 +118,11 @@ pub(crate) async fn read_text(app: AppHandle, limit: usize) -> AppResult<String>
     .await
 }
 
-pub(crate) async fn write(app: AppHandle, content: Content) -> AppResult<()> {
+pub(crate) fn sequence() -> u64 {
+    NSPasteboard::generalPasteboard().changeCount() as u64
+}
+
+pub(crate) async fn write(app: AppHandle, content: Content) -> AppResult<u64> {
     on_main(app, move |_| {
         let marker = NSString::from_str(PRIVATE_FORMAT);
         let marker_bytes = NSData::with_bytes(b"1");
@@ -164,7 +168,7 @@ pub(crate) async fn write(app: AppHandle, content: Content) -> AppResult<()> {
         }
         board.clearContents();
         if board.writeObjects(&NSArray::from_retained_slice(&items)) {
-            Ok(())
+            Ok(board.changeCount() as u64)
         } else {
             Err(AppError::ClipboardBusy)
         }

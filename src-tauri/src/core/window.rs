@@ -277,6 +277,28 @@ impl Launcher {
         Ok(())
     }
 
+    pub fn close_for_paste(
+        &self,
+        app: &AppHandle,
+        id: &str,
+    ) -> AppResult<Option<(platform::Foreground, u64)>> {
+        self.require_view(id, View::Clipboard)?;
+        let window = launcher_window(app)?;
+        let target = self
+            .0
+            .lock()
+            .unwrap()
+            .session
+            .as_ref()
+            .and_then(|session| session.foreground.clone());
+        let Some(target) = target.filter(|_| platform::still_owns_focus(&window)) else {
+            tracing::debug!("automatic paste has no available previous application");
+            return Ok(None);
+        };
+        self.hide(app, Some(id), true)?;
+        Ok(Some((target, self.version())))
+    }
+
     pub fn hide(&self, app: &AppHandle, id: Option<&str>, restore: bool) -> AppResult<()> {
         let window = launcher_window(app)?;
         let mut state = self.0.lock().unwrap();

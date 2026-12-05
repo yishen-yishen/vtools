@@ -63,7 +63,7 @@ interface ClipboardPage {
 }
 
 export type ClipboardDetail = { kind: 'text' | 'image'; value: string }
-  | { kind: 'files'; value: string[] }
+  | { kind: 'files'; value: { name: string; kind: 'image' | 'audio' | 'video' | null }[] }
 
 export interface Translation {
   sessionId: string
@@ -167,8 +167,8 @@ export const ipc = {
     invoke<ClipboardPage>('clipboard_query', { sessionId, text, cursor }),
   clipboardDetail: (sessionId: string, id: string) =>
     invoke<ClipboardDetail>('clipboard_get', { sessionId, id }),
-  restoreClipboard: (sessionId: string, requestId: number, id: string) =>
-    invoke<void>('clipboard_restore', { sessionId, requestId, id }),
+  restoreClipboard: (sessionId: string, requestId: number, id: string, paste = false) =>
+    invoke<'pasted' | 'copied' | 'permissionRequired'>('clipboard_restore', { sessionId, requestId, id, paste }),
   deleteClipboard: (sessionId: string, requestId: number, id: string) =>
     invoke<void>('clipboard_delete', { sessionId, requestId, id }),
   clearClipboard: () => invoke<number>('clipboard_clear'),

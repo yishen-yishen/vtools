@@ -1,3 +1,4 @@
+import { convertFileSrc } from '@tauri-apps/api/core'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { subscribe } from '../services/events'
 import { describeError, ipc, type CaptureStatus, type ClipboardDetail, type ClipboardItem } from '../services/ipc'
@@ -14,11 +15,14 @@ export function ClipboardView({ sessionId, sequence: request }: { sessionId: str
   const [status, setStatus] = useState<CaptureStatus>()
   const [cursor, setCursor] = useState<string | null>(null)
   const [selected, setSelected] = useState('')
-  const [detail, setDetail] = useState<ClipboardDetail>()
+  const [previewId, setPreviewId] = useState<string>()
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [revision, setRevision] = useState(0)
   const [busy, setBusy] = useState(false)
+  const pending = useRef(false)
   const active = items.find((item) => item.id === selected) ?? items[0]
+  const previewed = items.find((item) => item.id === previewId && item.kind === 'files')
 
   useEffect(() => {
     input.current?.focus()
@@ -36,20 +40,36 @@ export function ClipboardView({ sessionId, sequence: request }: { sessionId: str
         setItems(page.items)
         setStatus(page.status)
         setCursor(page.cursor)
-        setDetail(undefined)
-        setError('')
       }).catch((failure) => { if (live) setError(describeError(failure)) })
     }, 30)
     return () => { live = false; window.clearTimeout(timer) }
   }, [sessionId, query, revision])
 
   async function operation(work: () => Promise<void>) {
-    if (busy) return
+    if (pending.current) return
+    pending.current = true
     setBusy(true)
     setError('')
+    setNotice('')
     try { await work() }
     catch (failure) { setError(describeError(failure)) }
-    finally { setBusy(false) }
+    finally { pending.current = false; setBusy(false) }
+  }
+
+  function restore(item: ClipboardItem, paste: boolean) {
+    void operation(async () => {
+      const result = await ipc.restoreClipboard(sessionId, ++request.current, item.id, paste)
+      if (paste && result === 'permissionRequired') {
+        setNotice('已写入剪贴板。macOS 暂未向当前 VTools 进程开放自动粘贴。若系统设置已授权，请退出并重新启动 VTools 后再试。')
+      } else if (paste && result === 'copied') {
+        setNotice('已写入剪贴板，可以切回原应用手动粘贴。')
+      }
+    })
+  }
+
+  function selectItem(item: ClipboardItem) {
+    setSelected(item.id)
+    setPreviewId(item.kind === 'files' ? item.id : undefined)
   }
 
   return (
@@ -58,13 +78,13 @@ export function ClipboardView({ sessionId, sequence: request }: { sessionId: str
       if (!active || event.target !== input.current) return
       if (key === 'execute') {
         event.preventDefault()
-        void operation(() => ipc.restoreClipboard(sessionId, ++request.current, active.id))
+        restore(active, true)
       } else if (key === 'next' || key === 'previous') {
         event.preventDefault()
         const dir = key === 'next' ? 1 : -1
         const next = items[(items.indexOf(active) + items.length + dir) % items.length]
         setSelected(next.id)
-        setDetail(undefined)
+        if (previewed) setPreviewId(next.kind === 'files' ? next.id : undefined)
         document.getElementById(`clip-${next.id}`)?.scrollIntoView({ block: 'nearest' })
       }
     }}>
@@ -73,7 +93,7 @@ export function ClipboardView({ sessionId, sequence: request }: { sessionId: str
         role="combobox" aria-expanded={items.length > 0} aria-controls="clipboard-items"
         aria-activedescendant={active ? `clip-${active.id}` : undefined}
         onCompositionStart={() => { composition.current = true }} onCompositionEnd={() => { composition.current = false }}
-        value={query} maxLength={100} onChange={(event) => setQuery(event.target.value)} />
+        value={query} maxLength={100} onChange={(event) => { setQuery(event.target.value); setPreviewId(undefined) }} />
       {status && status.phase !== 'recording' && status.phase !== 'starting' && <p className="help" role="status">
         {status.phase === 'permission' ? '请在系统隐私设置中允许访问剪贴板。'
           : '剪贴板采集暂不可用。'}
@@ -83,10 +103,12 @@ export function ClipboardView({ sessionId, sequence: request }: { sessionId: str
         {items.map((item) => (
           <li id={`clip-${item.id}`} className="action-row" key={item.id} role="option"
             aria-selected={item.id === active?.id}
-            onClick={() => { setSelected(item.id); setDetail(undefined) }}
-            onDoubleClick={() => void operation(() => ipc.restoreClipboard(sessionId, ++request.current, item.id))}>
+            onClick={() => { selectItem(item); input.current?.focus({ preventScroll: true }) }}
+            onDoubleClick={() => restore(item, true)}>
             <span className="result-subtitle">{kindLabels[item.kind]}</span>
-            <span className="result-title">{item.preview}</span>
+            {item.kind === 'image'
+              ? <ClipboardThumbnail sessionId={sessionId} id={item.id} />
+              : <span className="result-title">{item.preview}</span>}
             <time className="result-time" dateTime={new Date(item.lastSeenAt).toISOString()}>{date.format(item.lastSeenAt)}</time>
           </li>
         ))}
@@ -105,21 +127,80 @@ export function ClipboardView({ sessionId, sequence: request }: { sessionId: str
           } else throw failure
         }
       })}>加载更多</button>}
+      {previewed && (
+        <ClipboardPreview key={previewed.id} sessionId={sessionId} id={previewed.id} onClose={() => setPreviewId(undefined)} />
+      )}
       {active && <div className="plugin-actions">
-        <button type="button" className="plugin-button" disabled={busy} onClick={() => void operation(async () =>
-          setDetail(await ipc.clipboardDetail(sessionId, active.id)))}>查看</button>
+        {!previewed && active.kind === 'files' && <button type="button" className="plugin-button" disabled={busy}
+          onClick={() => selectItem(active)}>预览</button>}
         <button type="button" className="plugin-button" disabled={busy} onClick={() => void operation(async () => {
           await ipc.deleteClipboard(sessionId, ++request.current, active.id)
-          setDetail(undefined)
+          setPreviewId(undefined)
         })}>删除</button>
-        <button type="button" className="plugin-button primary" disabled={busy} onClick={() =>
-          void operation(() => ipc.restoreClipboard(sessionId, ++request.current, active.id))}>写入剪贴板</button>
+        <button type="button" className="plugin-button" disabled={busy} onClick={() => restore(active, false)}>写入剪贴板</button>
+        <button type="button" className="plugin-button primary" disabled={busy} onClick={() => restore(active, true)}>粘贴</button>
       </div>}
-      {detail && <div className="clipboard-detail">
-        {detail.kind === 'image' ? <img alt="剪贴板历史图片" src={`data:image/png;base64,${detail.value}`} />
-          : <p className="clipboard-text">{Array.isArray(detail.value) ? detail.value.join('\n') : detail.value}</p>}
-      </div>}
+      {notice && <p className="help" role="status">{notice}</p>}
       {error && <p className="message error" role="alert">{error}</p>}
     </div>
+  )
+}
+
+function ClipboardThumbnail({ sessionId, id }: { sessionId: string; id: string }) {
+  const [failed, setFailed] = useState(false)
+  return failed
+    ? <span className="result-title">图片预览不可用</span>
+    : <span className="clipboard-thumbnail">
+      <img alt="剪贴板历史图片" src={convertFileSrc(`${sessionId}-${id}-image`, 'clipboard-preview')}
+        loading="lazy" decoding="async" onError={() => setFailed(true)} />
+    </span>
+}
+
+function ClipboardPreview({ sessionId, id, onClose }: { sessionId: string; id: string; onClose: () => void }) {
+  const [detail, setDetail] = useState<ClipboardDetail>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let live = true
+    void ipc.clipboardDetail(sessionId, id).then((data) => {
+      if (live) setDetail(data)
+    }).catch((failure) => {
+      if (live) setError(describeError(failure))
+    })
+    return () => { live = false }
+  }, [sessionId, id])
+
+  return (
+    <section className="clipboard-detail" aria-label="剪贴板预览">
+      <div className="clipboard-preview-header">
+        <strong>预览</strong>
+        <button type="button" className="text-button" onClick={onClose}>关闭预览</button>
+      </div>
+      {error ? <p className="message error" role="alert">{error}</p>
+        : !detail ? <p className="help" role="status">正在加载…</p>
+        : detail.kind === 'files' ? <FilePreview files={detail.value} sessionId={sessionId} id={id} /> : null}
+    </section>
+  )
+}
+
+function FilePreview({ files, sessionId, id }: { files: Extract<ClipboardDetail, { kind: 'files' }>['value']; sessionId: string; id: string }) {
+  const [selected, setSelected] = useState(() => Math.max(0, files.findIndex((file) => file.kind)))
+  const [failed, setFailed] = useState(false)
+  const file = files[selected]
+  if (!file) return null
+  const src = convertFileSrc(`${sessionId}-${id}-${selected}`, 'clipboard-preview')
+  return (
+    <>
+      {files.length > 1 ? <select aria-label="选择要预览的文件" value={selected} onChange={(event) => {
+        setFailed(false)
+        setSelected(Number(event.target.value))
+      }}>
+        {files.map((entry, index) => <option value={index} key={index}>{entry.name}</option>)}
+      </select> : <p className="clipboard-file-name" title={file.name}>{file.name}</p>}
+      {failed ? <p className="help" role="status">无法预览此文件。文件可能已移动，或系统不支持此格式。</p>
+        : file.kind === 'image' ? <img key={src} src={src} alt={file.name} onError={() => setFailed(true)} />
+        : file.kind === 'audio' ? <audio key={src} src={src} aria-label={file.name} controls preload="metadata" onError={() => setFailed(true)} />
+        : file.kind === 'video' ? <video key={src} src={src} aria-label={file.name} controls preload="metadata" onError={() => setFailed(true)} />
+        : <p className="help" role="status">此文件类型暂不支持预览。</p>}
+    </>
   )
 }

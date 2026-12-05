@@ -1,3 +1,5 @@
+pub(crate) mod preview;
+
 use std::{
     path::PathBuf,
     sync::{
@@ -16,11 +18,13 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::require;
 use crate::{
+    core::on_main,
     core::{
         apps::now,
         window::{Launcher, View},
         AppError, AppResult,
     },
+    platform,
     platform::clipboard::{self, Content},
 };
 
@@ -55,11 +59,19 @@ pub(crate) struct Page {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum PasteOutcome {
+    Pasted,
+    Copied,
+    PermissionRequired,
+}
+
+#[derive(Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub(crate) enum Detail {
     Text(String),
     Image(String),
-    Files(Vec<String>),
+    Files(Vec<preview::FilePreview>),
 }
 
 pub(crate) struct History {
@@ -243,7 +255,7 @@ impl History {
         require(&app, &session, View::Clipboard)?;
         match value {
             Content::Text(text) => Ok(Detail::Text(text)),
-            Content::Files(files) => Ok(Detail::Files(files)),
+            Content::Files(files) => Ok(Detail::Files(files.into_iter().map(Into::into).collect())),
             Content::Image(bytes) => Ok(Detail::Image(STANDARD.encode(bytes))),
         }
     }
@@ -265,21 +277,55 @@ impl History {
         session: String,
         request: u64,
         id: String,
-    ) -> AppResult<()> {
+        paste: bool,
+    ) -> AppResult<PasteOutcome> {
         require(&app, &session, View::Clipboard)?;
         let state = app.state::<Self>();
         state.action(&session, request)?;
         let value = state.run(move |db| get(db, parse_id(&id)?)).await?;
         require(&app, &session, View::Clipboard)?;
-        clipboard::write(app.clone(), value).await?;
-        crate::core::on_main(app, move |app| {
-            let window = app.state::<Launcher>();
-            if window.require_view(&session, View::Clipboard).is_ok() {
-                window.hide(app, Some(&session), true)?;
+        let sequence = clipboard::write(app.clone(), value).await?;
+        let pending = on_main(app.clone(), move |app| {
+            let launcher = app.state::<Launcher>();
+            launcher.require_view(&session, View::Clipboard)?;
+            if !paste {
+                launcher.hide(app, Some(&session), true)?;
+                return Ok(Ok(None));
             }
-            Ok(())
+            if !platform::request_paste_access() {
+                return Ok(Err(PasteOutcome::PermissionRequired));
+            }
+            Ok(Ok(launcher.close_for_paste(app, &session)?))
         })
-        .await
+        .await?;
+        let (target, version) = match pending {
+            Ok(Some(pending)) => pending,
+            Ok(None) => return Ok(PasteOutcome::Copied),
+            Err(outcome) => return Ok(outcome),
+        };
+        for _ in 0..12 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let target = target.clone();
+            let outcome = on_main(app.clone(), move |app| {
+                if app.state::<Launcher>().version() != version || clipboard::sequence() != sequence
+                {
+                    return Ok(Some(PasteOutcome::Copied));
+                }
+                match platform::paste_if_focused(&target, sequence) {
+                    Ok(true) => Ok(Some(PasteOutcome::Pasted)),
+                    Ok(false) => Ok(None),
+                    Err(code) => {
+                        tracing::debug!(?code, "automatic paste fell back to clipboard");
+                        Ok(Some(PasteOutcome::Copied))
+                    }
+                }
+            })
+            .await?;
+            if let Some(outcome) = outcome {
+                return Ok(outcome);
+            }
+        }
+        Ok(PasteOutcome::Copied)
     }
 
     pub async fn delete(
