@@ -1,5 +1,5 @@
 import { convertFileSrc } from '@tauri-apps/api/core'
-import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { subscribe, subscribeLauncher } from '../../services/events'
 import { describeError, ipc, type AppStatus, type LauncherSnapshot, type SearchResult } from '../../services/ipc'
 import { TranslationView } from '../../plugins/TranslationView'
@@ -28,6 +28,29 @@ function ActiveLauncher({ id, glass, view }: { id: string; glass: boolean; view:
   )
 }
 
+function useLauncherEscape(enabled: boolean, dismiss: () => void) {
+  const onDismiss = useEffectEvent(dismiss)
+  useEffect(() => {
+    if (!enabled) return
+    let composingTarget: EventTarget | null = null
+    const startComposition = (event: CompositionEvent) => { composingTarget = event.target }
+    const endComposition = () => { composingTarget = null }
+    const keydown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || launcherAction(event, composingTarget === event.target) !== 'hide') return
+      event.preventDefault()
+      onDismiss()
+    }
+    window.addEventListener('compositionstart', startComposition, true)
+    window.addEventListener('compositionend', endComposition, true)
+    window.addEventListener('keydown', keydown)
+    return () => {
+      window.removeEventListener('compositionstart', startComposition, true)
+      window.removeEventListener('compositionend', endComposition, true)
+      window.removeEventListener('keydown', keydown)
+    }
+  }, [enabled])
+}
+
 function useResize(id: string, panel: { current: HTMLElement | null }, active: boolean, onError: (message: string) => void) {
   useEffect(() => {
     const element = panel.current
@@ -52,10 +75,10 @@ function PluginFrame({ id, glass, view, sequence }: { id: string; glass: boolean
   function back() {
     void ipc.back(id).catch((failure) => setError(describeError(failure)))
   }
+  useLauncherEscape(true, back)
   return (
     <main ref={panel} className={glass ? 'launcher glass' : 'launcher'} onKeyDown={(event) => {
       const action = launcherAction(event.nativeEvent, false)
-      if (action === 'hide') { event.preventDefault(); back() }
       if (action === 'settings') { event.preventDefault(); void ipc.openSettings(id).catch((failure) => setError(describeError(failure))) }
     }}>
       <header className="plugin-header">
@@ -151,6 +174,7 @@ function Session({ id, glass, activeView }: { id: string; glass: boolean; active
     setRevision((old) => old + 1)), [])
 
   useResize(id, panel, activeView, setError)
+  useLauncherEscape(activeView, () => { void execute(() => ipc.hide(id)) })
 
   async function execute(operation: () => Promise<unknown>) {
     if (acting.current) return
@@ -174,12 +198,10 @@ function Session({ id, glass, activeView }: { id: string; glass: boolean; active
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
     const action = launcherAction(event.nativeEvent, composing.current)
-    if (!action) return
+    if (!action || action === 'hide') return
     if (action === 'execute' && event.target !== input.current) return
     event.preventDefault()
-    if (action === 'hide') {
-      void execute(() => ipc.hide(id))
-    } else if (action === 'settings') {
+    if (action === 'settings') {
       void execute(() => ipc.openSettings(id))
     } else if (action === 'execute') {
       if (active) choose(active)
