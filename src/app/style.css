@@ -180,7 +180,7 @@ kbd {
 .plugin-shortcut-row { padding: 10px 0; }
 .plugin-shortcut-row + .plugin-shortcut-row { border-top: 1px solid var(--border); }
 .plugin-shortcut-row:last-child { padding-bottom: 0; }
-.shortcut-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.shortcut-controls { position: relative; flex: 0 0 auto; }
 .shortcut-recorder {
   min-height: 34px;
   min-width: 80px;
@@ -200,6 +200,31 @@ kbd {
   color: var(--accent);
 }
 .shortcut-recorder:disabled { opacity: .65; cursor: default; }
+.shortcut-controls:has(.shortcut-remove) .shortcut-recorder { padding-inline: 20px; }
+.shortcut-remove {
+  position: absolute;
+  top: 50%;
+  inset-inline-end: 2px;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  color: var(--danger);
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+}
+.shortcut-controls:hover .shortcut-remove:not(:disabled),
+.shortcut-controls:has(:focus-visible) .shortcut-remove:not(:disabled) { opacity: 1; pointer-events: auto; }
+.shortcut-remove:hover:not(:disabled) { background: var(--hover); }
+@media (hover: none) {
+  .shortcut-remove:not(:disabled) { opacity: 1; pointer-events: auto; }
+}
 .settings-about h2 { font-size: 19px; }
 .settings-about dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 14px; margin-top: 12px; }
 .settings-about dt { color: var(--muted); }

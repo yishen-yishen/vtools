@@ -233,13 +233,12 @@ function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue
               setError('')
               record(!recordingRef.current)
             }}>
-            {recording ? '按下组合键…' : shortcut ? formatShortcut(shortcut, mac) : id ? '添加快捷键' : '读取中…'}
+            {recording ? '录制' : shortcut ? formatShortcut(shortcut, mac) : id ? '快捷键' : '读取中…'}
           </button>
-          {id && shortcut && <button type="button" className="plugin-button" aria-label={`移除${title}快捷键`}
-            disabled={saving} onClick={() => void commit(null)}>移除</button>}
+          {id && shortcut && !recording && <button type="button" className="shortcut-remove" aria-label={`移除${title}快捷键`}
+            disabled={saving} onClick={() => { record(false); void commit(null) }}>×</button>}
         </div>
       </div>
-      {recording && <p className="help" role="status">按 Esc 取消录制。</p>}
       {!recording && (saving || (shortcut && (!id || !registered))) && (
         <p className={registered ? 'registration registered' : 'registration'} role="status">
           <span aria-hidden="true" />
