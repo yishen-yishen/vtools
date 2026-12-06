@@ -159,18 +159,26 @@ pub(crate) fn set_glass(window: &WebviewWindow, was_enabled: bool, requested: bo
 }
 
 pub(crate) fn request_shutdown() -> AppResult<()> {
+    // Match the Apple menu by asking loginwindow to show its shutdown dialog.
+    send_power_event(objc2_core_services::kAEShowShutdownDialog)
+}
+
+pub(crate) fn request_sleep() -> AppResult<()> {
+    send_power_event(objc2_core_services::kAESleep)
+}
+
+fn send_power_event(event_id: u32) -> AppResult<()> {
     use objc2_core_services::{
-        kAECanInteract, kAEDefaultTimeout, kAENoReply, kAEShowShutdownDialog, kAnyTransactionID,
-        kAutoGenerateReturnID, kCoreEventClass, AESendMessage,
+        kAECanInteract, kAEDefaultTimeout, kAENoReply, kAnyTransactionID, kAutoGenerateReturnID,
+        kCoreEventClass, AESendMessage,
     };
     use objc2_foundation::{NSAppleEventDescriptor, NSString};
 
     let target = NSAppleEventDescriptor::descriptorWithBundleIdentifier(&NSString::from_str(
         "com.apple.loginwindow",
     ));
-    // Match the Apple menu by asking loginwindow to show its shutdown dialog.
     let event = NSAppleEventDescriptor::appleEventWithEventClass_eventID_targetDescriptor_returnID_transactionID(
-        kCoreEventClass, kAEShowShutdownDialog, Some(&target), kAutoGenerateReturnID as i16, kAnyTransactionID,
+        kCoreEventClass, event_id, Some(&target), kAutoGenerateReturnID as i16, kAnyTransactionID,
     );
     // The descriptor owns the event for the duration of the call. The Apple
     // SDK permits a null reply buffer when no reply is requested.
@@ -183,7 +191,7 @@ pub(crate) fn request_shutdown() -> AppResult<()> {
         )
     };
     if code != 0 {
-        tracing::warn!(code, "system shutdown request failed");
+        tracing::warn!(code, event_id, "system power request failed");
         return Err(AppError::Unavailable);
     }
     Ok(())

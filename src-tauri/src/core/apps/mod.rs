@@ -583,7 +583,7 @@ fn command_result(command: &crate::plugins::Command) -> SearchResult {
     SearchResult {
         id: command.id.to_owned(),
         kind: match command.view {
-            None | Some(super::window::View::Shutdown) => "command",
+            None | Some(super::window::View::Shutdown | super::window::View::Sleep) => "command",
             Some(_) => "plugin",
         },
         provider_id: "commands",
@@ -700,6 +700,11 @@ mod tests {
         for keyword in ["gj", "关机", "guanji"] {
             let matches = snapshot.search(keyword, 20, &preferences);
             assert_eq!(matches[0].id, "command:shutdown");
+            assert_eq!(matches[0].kind, "command");
+        }
+        for keyword in ["睡眠", "sleep", "sm"] {
+            let matches = snapshot.search(keyword, 20, &preferences);
+            assert_eq!(matches[0].id, "command:sleep");
             assert_eq!(matches[0].kind, "command");
         }
         assert!(snapshot.search("  ", 20, &preferences).is_empty());

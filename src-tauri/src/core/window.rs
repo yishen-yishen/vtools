@@ -37,6 +37,7 @@ pub(crate) enum View {
     Clipboard,
     ClipboardFavorites,
     Shutdown,
+    Sleep,
 }
 
 #[derive(Clone, Serialize)]

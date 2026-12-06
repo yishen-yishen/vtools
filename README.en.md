@@ -28,6 +28,7 @@ The default shortcut is Command+Space on macOS and Ctrl+Space on Windows. If it 
 - **Clipboard retention.** After the system grants clipboard access, VTools keeps history on the device for up to seven days and 200 entries, subject to a storage size limit. Clearing history requires confirmation in Settings.
 - **Command shortcuts.** Record, replace, or remove global shortcuts for individual plugins and built-in commands under **Settings → Plugins and Commands**.
 - **Shutdown.** Search for `gj`, `关机`, or `guanji`. On macOS, this opens the system shutdown dialog. On Windows, it sends a shutdown request to the operating system.
+- **Sleep.** Search for `睡眠`, `sleep`, or `sm`.
 - **Launch at login.** Disabled by default and adjustable in Settings. Start with `--background` to keep the app running without opening the launcher. You can disable launch at login before uninstalling. The uninstaller leaves personal data in the system application data directory, where you can remove it manually.
 
 ## Checks and packaging

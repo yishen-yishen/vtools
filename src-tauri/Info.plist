@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSAppleEventsUsageDescription</key>
-  <string>VTools 需要在你执行关机命令后打开 macOS 的关机确认窗口。</string>
+  <string>VTools 需要向 macOS 发送睡眠请求或打开系统关机确认窗口。</string>
 </dict>
 </plist>

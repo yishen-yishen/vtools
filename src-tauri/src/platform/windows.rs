@@ -186,3 +186,70 @@ pub(crate) fn request_shutdown() -> AppResult<()> {
         .map_err(|_| AppError::Unavailable)?;
     status.success().then_some(()).ok_or(AppError::Unavailable)
 }
+
+pub(crate) fn request_sleep() -> AppResult<()> {
+    use std::sync::Mutex;
+    use windows::{
+        core::{Owned, PCWSTR},
+        Win32::{
+            Foundation::{GetLastError, ERROR_SUCCESS, HANDLE},
+            Security::{
+                AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES,
+                SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+                TOKEN_QUERY,
+            },
+            System::{
+                Power::SetSuspendState,
+                Threading::{GetCurrentProcess, OpenProcessToken},
+            },
+        },
+    };
+
+    // The privilege is process-wide. Keep requests from overlapping while it is enabled.
+    static SLEEP_REQUEST: Mutex<()> = Mutex::new(());
+    let _request = SLEEP_REQUEST
+        .try_lock()
+        .map_err(|_| AppError::Unavailable)?;
+
+    // Windows fills the token and privilege structures on this worker thread.
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )
+        .map_err(|_| AppError::Unavailable)?;
+        let token = Owned::new(token);
+
+        let mut privilege = LUID_AND_ATTRIBUTES {
+            Attributes: SE_PRIVILEGE_ENABLED,
+            ..Default::default()
+        };
+        LookupPrivilegeValueW(PCWSTR::null(), SE_SHUTDOWN_NAME, &mut privilege.Luid)
+            .map_err(|_| AppError::Unavailable)?;
+        let desired = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [privilege],
+        };
+        let mut previous = TOKEN_PRIVILEGES::default();
+        let mut previous_size = 0;
+        AdjustTokenPrivileges(
+            *token,
+            false,
+            Some(&desired),
+            std::mem::size_of_val(&previous) as u32,
+            Some(&mut previous),
+            Some(&mut previous_size),
+        )
+        .map_err(|_| AppError::Unavailable)?;
+
+        // AdjustTokenPrivileges can succeed even when the token lacks the privilege.
+        let suspended = GetLastError() == ERROR_SUCCESS && SetSuspendState(false, false, false);
+        if previous.PrivilegeCount != 0 {
+            AdjustTokenPrivileges(*token, false, Some(&previous), 0, None, None)
+                .map_err(|_| AppError::Unavailable)?;
+        }
+        suspended.then_some(()).ok_or(AppError::Unavailable)
+    }
+}

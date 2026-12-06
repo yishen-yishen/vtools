@@ -262,6 +262,14 @@ pub(crate) fn run() {
                             let result = match view {
                                 super::window::View::Search => launcher.toggle(&handle),
                                 super::window::View::Shutdown => commands::shutdown(&handle, None),
+                                super::window::View::Sleep => {
+                                    tauri::async_runtime::spawn(async move {
+                                        if let Err(code) = commands::sleep(handle, None).await {
+                                            tracing::warn!(?code, "sleep hotkey action failed");
+                                        }
+                                    });
+                                    return;
+                                }
                                 _ => launcher.open_plugin(&handle, view),
                             };
                             if let Err(code) = result {

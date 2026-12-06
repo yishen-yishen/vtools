@@ -46,7 +46,11 @@ impl Preferences {
 
     pub fn allows(&self, view: View) -> bool {
         match view {
-            View::Search | View::Clipboard | View::ClipboardFavorites | View::Shutdown => true,
+            View::Search
+            | View::Clipboard
+            | View::ClipboardFavorites
+            | View::Shutdown
+            | View::Sleep => true,
             View::Translation => self.translation_enabled,
         }
     }
@@ -71,6 +75,12 @@ pub(crate) const COMMANDS: &[Command] = &[
         title: "关机",
         aliases: &["gj", "关机", "guanji"],
         view: Some(View::Shutdown),
+    },
+    Command {
+        id: "command:sleep",
+        title: "睡眠",
+        aliases: &["sleep", "sm"],
+        view: Some(View::Sleep),
     },
     Command {
         id: "translation.open",

@@ -183,6 +183,10 @@ pub(crate) async fn result_execute(
             .await?;
             Ok("executed")
         }
+        Authorized::View(View::Sleep) => {
+            sleep(handle, Some(session_id)).await?;
+            Ok("executed")
+        }
         Authorized::View(view) => {
             on_main(handle, move |app| {
                 crate::plugins::require(app, &session_id, View::Search)?;
@@ -243,6 +247,31 @@ pub(crate) async fn launcher_back(
 pub(crate) fn shutdown(app: &AppHandle, session_id: Option<&str>) -> AppResult<()> {
     crate::platform::request_shutdown()?;
     app.state::<Launcher>().hide(app, session_id, false)
+}
+
+pub(crate) async fn sleep(app: AppHandle, session_id: Option<String>) -> AppResult<()> {
+    let version = on_main(app.clone(), move |app| {
+        let launcher = app.state::<Launcher>();
+        if let Some(session_id) = session_id {
+            launcher.require_view(&session_id, View::Search)?;
+        }
+        Ok(launcher.version())
+    })
+    .await?;
+
+    // A system sleep request can block until the computer wakes.
+    tauri::async_runtime::spawn_blocking(crate::platform::request_sleep)
+        .await
+        .map_err(|_| AppError::Internal)??;
+
+    on_main(app, move |app| {
+        let launcher = app.state::<Launcher>();
+        if launcher.version() == version {
+            launcher.hide(app, None, false)?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[derive(serde::Serialize)]
