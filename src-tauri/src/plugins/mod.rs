@@ -87,7 +87,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     Command {
         id: "clipboard.favorites",
         title: "剪贴板收藏",
-        aliases: &["clipboard favorites", "favorites", "收藏", "shoucang"],
+        aliases: &["clipboard favorites", "favorites", "收藏", "shoucang", "sc"],
         view: Some(View::ClipboardFavorites),
     },
 ];

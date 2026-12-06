@@ -1,10 +1,12 @@
 # VTools 启动器
 
+**简体中文** · [English](README.en.md)
+
 VTools 是 macOS 和 Windows 的常驻启动器。呼出后可以用中英文名称、拼音、首字母或模糊输入搜索本机应用。方向键选择，Enter 打开，Esc 返回或隐藏。
 
 ## 本地运行
 
-使用 `.node-version`、`package.json` 和 `rust-toolchain.toml` 中的工具链。macOS 需要 Xcode 或命令行工具，Windows 需要 MSVC C++ Build Tools、Windows SDK 和 WebView2。
+使用 `.node-version`、`package.json` 和 `rust-toolchain.toml` 中的工具链。macOS 版本面向 macOS 26 及以上，开发需要 Xcode 或命令行工具。Windows 开发需要 MSVC C++ Build Tools、Windows SDK 和 WebView2。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -23,8 +25,9 @@ pnpm tauri dev
 - 搜索「翻译」进入 DeepL 表单。设置支持 Free、Pro 和默认目标语言。密钥保存在 macOS Keychain 或由 Windows 当前用户 DPAPI 加密的文件中。只有点击翻译或按下 Cmd/Ctrl+Enter 才会提交文本。
 - 剪贴板历史中，文本在列表中显示摘要，图片直接显示缩略图，单击文件条目可预览支持格式的音频或视频。双击或按回车可将条目粘贴到唤起历史前的应用，macOS 自动粘贴需要辅助功能权限。也可以选择「写入剪贴板」后手动粘贴。
 - 在剪贴板历史中选中条目并点击「添加到收藏」，可通过「剪贴板收藏」命令单独打开、搜索或移除收藏。收藏保存在本机，历史过期或清空后仍可访问。
-- 系统允许访问后会自动在本机采集剪贴板历史，最多保留 200 条、7 天，同时按内容体积修剪。清空历史需在设置中确认。
-- 在「设置 → 插件 → 快捷键」点击录制按钮，可为插件命令单独设置、替换或移除全局快捷键。
+- 系统允许访问后会自动在本机采集剪贴板历史，最多保留 200 条、7 天，同时按内容体积修剪。清空历史需在设置中确认。收藏的文件条目保存文件路径，原文件移动或删除后可能无法预览。
+- 在「设置 → 插件与命令」点击录制按钮，可为插件和内置命令单独设置、替换或移除全局快捷键。
+- 输入 `gj`、`关机` 或 `guanji` 可找到关机命令。macOS 会打开系统关机弹窗，Windows 会向系统发出关机请求。
 - 登录启动默认关闭，可在设置启用。以 `--background` 启动时只驻留。卸载前可关闭登录启动。应用数据可从系统的应用数据目录中手动清理，卸载保留个人数据。
 
 ## 验证与打包
