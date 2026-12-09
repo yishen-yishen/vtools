@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { subscribe } from '../../services/events'
-import { formatShortcut, recordShortcut } from './record-shortcut'
+import {
+  formatShortcut, isModifierDoubleTap, ModifierDoubleTapRecorder, recordShortcut,
+} from './record-shortcut'
 import { targetLanguages } from '../../plugins/languages'
 import { describeError, ipc, type AppStatus, type CaptureStatus, type PluginPreferences, type Settings } from '../../services/ipc'
 
@@ -166,12 +168,14 @@ function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue
   const [saving, setSaving] = useState(false)
   const [recording, setRecording] = useState(false)
   const recordingRef = useRef(false)
+  const modifierTaps = useRef(new ModifierDoubleTapRecorder())
   const [error, setError] = useState('')
   const mac = navigator.platform.startsWith('Mac')
 
   const record = useCallback((enabled: boolean) => {
     if (recordingRef.current === enabled) return
     recordingRef.current = enabled
+    modifierTaps.current.reset()
     setRecording(enabled)
     recordingRequest = recordingRequest.then(() => ipc.recordHotkey(enabled)).catch(() => undefined)
   }, [])
@@ -213,8 +217,19 @@ function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue
       record(false)
       return
     }
+    if (mac) modifierTaps.current.keyDown(event.nativeEvent)
     const value = recordShortcut(event.nativeEvent, mac ? 'Command' : 'Super')
     if (value) {
+      record(false)
+      void commit(value)
+    }
+  }
+
+  function captureRelease(event: KeyboardEvent<HTMLButtonElement>) {
+    if (!mac || !recordingRef.current) return
+    const value = modifierTaps.current.keyUp(event.nativeEvent)
+    if (value) {
+      event.preventDefault()
       record(false)
       void commit(value)
     }
@@ -226,8 +241,8 @@ function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue
         {label}
         <div className="shortcut-controls">
           <button type="button" className="shortcut-recorder" aria-pressed={recording}
-            aria-label={recording ? `正在录制${title}` : `录制${title}，当前为 ${shortcut ?? '未设置'}`}
-            disabled={!save || saving} onKeyDown={capture} onBlur={() => record(false)}
+            aria-label={recording ? `正在录制${title}` : `录制${title}，当前为 ${shortcut ? formatShortcut(shortcut, mac) : '未设置'}`}
+            disabled={!save || saving} onKeyDown={capture} onKeyUp={captureRelease} onBlur={() => record(false)}
             onClick={(event) => {
               event.currentTarget.focus()
               setError('')
@@ -242,7 +257,9 @@ function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue
       {!recording && (saving || (shortcut && (!id || !registered))) && (
         <p className={registered ? 'registration registered' : 'registration'} role="status">
           <span aria-hidden="true" />
-          {saving ? '正在保存…' : registered ? '快捷键已注册' : '当前快捷键未注册'}
+          {saving ? '正在保存…' : registered ? '快捷键已注册'
+            : mac && shortcut && isModifierDoubleTap(shortcut) ? describeError({ code: 'HOTKEY_INPUT_MONITORING' })
+              : '当前快捷键未注册'}
         </p>
       )}
       {error && <p className="message error" role="alert">{error}</p>}

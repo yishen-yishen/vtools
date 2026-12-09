@@ -27,12 +27,63 @@ export function recordShortcut(event: ShortcutKey, metaLabel: 'Command' | 'Super
   return [...modifiers, key].join('+')
 }
 
+const tapInterval = 450
+type ModifierTapKey = Pick<KeyboardEvent, 'code' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey' | 'timeStamp' | 'repeat' | 'isComposing'>
+
+const tapModifiers = [
+  ['Meta', 'metaKey', 'Command'],
+  ['Control', 'ctrlKey', 'Ctrl'],
+  ['Alt', 'altKey', 'Alt'],
+  ['Shift', 'shiftKey', 'Shift'],
+] as const
+
+export function isModifierDoubleTap(value: string) {
+  return value.startsWith('DoubleTap:')
+}
+
+export class ModifierDoubleTapRecorder {
+  private down?: { code: string; time: number }
+  private released?: { name: string; time: number }
+
+  reset() {
+    this.down = undefined
+    this.released = undefined
+  }
+
+  keyDown(event: ModifierTapKey) {
+    if (event.repeat && this.down?.code === event.code) return
+    const held = tapModifiers.filter(([, flag]) => event[flag])
+    if (this.down || event.isComposing || event.repeat || held.length !== 1
+      || ![held[0][0] + 'Left', held[0][0] + 'Right'].includes(event.code)) {
+      this.reset()
+      return
+    }
+    if (this.released?.name !== held[0][2]) this.released = undefined
+    this.down = { code: event.code, time: event.timeStamp }
+  }
+
+  keyUp(event: ModifierTapKey): string | null {
+    const { down, released } = this
+    const name = tapModifiers.find(([code]) => event.code === code + 'Left' || event.code === code + 'Right')?.[2]
+    this.reset()
+    if (!name || down?.code !== event.code || event.isComposing || tapModifiers.some(([, flag]) => event[flag])
+      || event.timeStamp - down.time > tapInterval) return null
+    if (released?.name === name && event.timeStamp - released.time <= tapInterval) return `DoubleTap:${name}`
+    this.released = { name, time: event.timeStamp }
+    return null
+  }
+}
+
 const macKeys: Record<string, string> = {
   Command: '⌘', Cmd: '⌘', Super: '⌘', Ctrl: '⌃', Control: '⌃',
   Alt: '⌥', Option: '⌥', Shift: '⇧',
 }
 
 export function formatShortcut(value: string, mac: boolean): string {
+  if (isModifierDoubleTap(value)) {
+    const modifier = value.slice('DoubleTap:'.length)
+    return `${mac ? macKeys[modifier] ?? modifier : modifier} × 2`
+  }
   const keys = value.split('+')
   if (!mac || keys.length < 2) return value
   const key = keys.pop()

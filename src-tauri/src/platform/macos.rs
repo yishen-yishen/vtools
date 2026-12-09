@@ -1,4 +1,8 @@
 mod accessibility;
+mod modifier_shortcut;
+pub(crate) use modifier_shortcut::{
+    reset_modifier_monitor, start_modifier_monitor, stop_modifier_monitor,
+};
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{

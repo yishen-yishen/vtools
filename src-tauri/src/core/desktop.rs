@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 use super::{
     apps::{self, Registry},
     shortcut::Shortcuts,
-    window::Launcher,
+    window::{Launcher, View},
 };
 use crate::{commands, platform};
 
@@ -36,6 +36,7 @@ pub(crate) enum AppError {
     ClipboardBusy,
     PermissionDenied,
     HotkeyConflict,
+    HotkeyInputMonitoring,
     StorageError,
     Unavailable,
     Internal,
@@ -221,6 +222,27 @@ fn create_launcher(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     Ok(window)
 }
 
+pub(crate) fn dispatch_shortcut(app: &AppHandle, view: View) {
+    let launcher = app.state::<Launcher>();
+    let result = match view {
+        View::Search => launcher.toggle(app),
+        View::Shutdown => commands::shutdown(app, None),
+        View::Sleep => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(code) = commands::sleep(app, None).await {
+                    tracing::warn!(?code, "sleep hotkey action failed");
+                }
+            });
+            return;
+        }
+        _ => launcher.open_plugin(app, view),
+    };
+    if let Err(code) = result {
+        tracing::warn!(?code, "hotkey action failed");
+    }
+}
+
 pub(crate) fn run() {
     tracing_subscriber::fmt().with_target(false).init();
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -258,23 +280,7 @@ pub(crate) fn run() {
                                 );
                                 return;
                             }
-                            let launcher = handle.state::<Launcher>();
-                            let result = match view {
-                                super::window::View::Search => launcher.toggle(&handle),
-                                super::window::View::Shutdown => commands::shutdown(&handle, None),
-                                super::window::View::Sleep => {
-                                    tauri::async_runtime::spawn(async move {
-                                        if let Err(code) = commands::sleep(handle, None).await {
-                                            tracing::warn!(?code, "sleep hotkey action failed");
-                                        }
-                                    });
-                                    return;
-                                }
-                                _ => launcher.open_plugin(&handle, view),
-                            };
-                            if let Err(code) = result {
-                                tracing::warn!(?code, "hotkey action failed");
-                            }
+                            dispatch_shortcut(&handle, view);
                         }
                     });
                 })
@@ -404,6 +410,8 @@ pub(crate) fn run() {
             }
         }
         RunEvent::Resumed => app.state::<Shortcuts>().reset_latch(),
+        #[cfg(target_os = "macos")]
+        RunEvent::Exit => platform::stop_modifier_monitor(),
         RunEvent::ExitRequested {
             api, code: None, ..
         } => api.prevent_exit(),

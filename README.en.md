@@ -19,6 +19,8 @@ To debug automatic paste on macOS, run `pnpm tauri build --debug --bundles app` 
 
 The default shortcut is Command+Space on macOS and Ctrl+Space on Windows. If it conflicts with another shortcut, open the launcher from the menu bar or system tray to change it. On macOS, the menu bar icon can be hidden under **Settings → General**. The launcher uses an opaque panel that follows the system appearance. To test native window materials, set `VTOOLS_TRY_GLASS=1` before launching.
 
+On macOS, click a shortcut recorder, then quickly press and release Command, Control, Option, or Shift twice. To use double-tap shortcuts across apps, allow VTools under **System Settings → Privacy & Security → Input Monitoring**.
+
 ## Features
 
 - **App search.** The app index updates in the background and can be rescanned in Settings. On macOS, you can add application directories using the system folder picker. On Windows, VTools indexes user and shared Start menu shortcuts and AppsFolder.

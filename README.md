@@ -19,6 +19,8 @@ pnpm tauri dev
 
 默认热键为 macOS 的 Command+Space 和 Windows 的 Ctrl+Space。热键冲突时可从菜单栏或系统托盘打开启动器、改键。macOS 可在「设置 → 通用」隐藏菜单栏图标。窗口默认采用随系统主题变化的不透明面板。需要验证原生材质时，在启动前设置 `VTOOLS_TRY_GLASS=1`。
 
+在 macOS 上，点击快捷键录制按钮后，可以快速按下并松开 Command、Control、Option 或 Shift 两次。跨应用触发双击快捷键需要在「系统设置 → 隐私与安全性 → 输入监控」中允许 VTools。
+
 ## 功能
 
 - 应用索引在后台更新，可以在设置中手动重新扫描。macOS 可通过系统选择器添加安装目录。Windows 索引用户与公共开始菜单快捷方式和 AppsFolder。

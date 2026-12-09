@@ -98,8 +98,31 @@ struct PluginShortcutPatch {
 }
 
 struct Binding {
-    key: Shortcut,
+    key: Key,
     last_press: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Key {
+    Combination(Shortcut),
+    DoubleTap(Modifier),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Modifier {
+    Command,
+    Control,
+    Option,
+    Shift,
+}
+
+impl Key {
+    fn combination(self) -> Option<Shortcut> {
+        match self {
+            Self::Combination(key) => Some(key),
+            Self::DoubleTap(_) => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -107,6 +130,7 @@ struct State {
     saved: SavedSettings,
     active: HashMap<View, Binding>,
     recording: bool,
+    modifier_monitor: bool,
     storage: Option<PathBuf>,
     issue: Option<AppError>,
 }
@@ -134,11 +158,22 @@ impl Shortcuts {
             state.issue = Some(AppError::StorageError);
         }
         let global = app.global_shortcut();
+        if state
+            .saved
+            .bindings()
+            .any(|(_, value)| matches!(parse(value), Ok(Key::DoubleTap(_))))
+        {
+            state.modifier_monitor = crate::platform::start_modifier_monitor(app, false).is_ok();
+        }
         for (view, value) in state.saved.bindings() {
             let Ok(key) = parse(value) else {
                 continue;
             };
-            if !global.is_registered(key) && global.register(key).is_ok() {
+            let registered = match key {
+                Key::Combination(key) => !global.is_registered(key) && global.register(key).is_ok(),
+                Key::DoubleTap(_) => !state.active.values().any(|binding| binding.key == key),
+            };
+            if registered {
                 state.active.insert(
                     view,
                     Binding {
@@ -213,11 +248,28 @@ impl Shortcuts {
     }
 
     pub fn set_recording(&self, recording: bool) {
-        self.0.lock().unwrap().recording = recording;
+        let mut state = self.0.lock().unwrap();
+        if state.recording != recording {
+            state.recording = recording;
+            #[cfg(target_os = "macos")]
+            crate::platform::reset_modifier_monitor();
+        }
     }
 
     pub fn is_recording(&self) -> bool {
         self.0.lock().unwrap().recording
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn double_tap_target(&self, modifier: Modifier) -> Option<View> {
+        let state = self.0.lock().unwrap();
+        if state.recording || !state.modifier_monitor {
+            return None;
+        }
+        state
+            .active
+            .iter()
+            .find_map(|(&view, binding)| (binding.key == Key::DoubleTap(modifier)).then_some(view))
     }
 
     // Called only on the main thread. The release edge unlocks the shortcut. A
@@ -227,7 +279,7 @@ impl Shortcuts {
         let (&view, binding) = state
             .active
             .iter_mut()
-            .find(|(_, binding)| binding.key == key)?;
+            .find(|(_, binding)| binding.key == Key::Combination(key))?;
         if edge == ShortcutState::Released {
             binding.last_press = None;
             return None;
@@ -250,7 +302,7 @@ impl Shortcuts {
         if let Some(plugins) = &patch.plugins {
             plugins.validate()?;
         }
-        let (hotkey, next, path, previous_autostart, menu_bar_change) = {
+        let (hotkey, next, path, previous_autostart, menu_bar_change, modifier_monitor) = {
             let state = self.0.lock().unwrap();
             if expected_revision != state.saved.revision {
                 return Err(AppError::StaleRevision);
@@ -281,7 +333,9 @@ impl Shortcuts {
                     .saved
                     .bindings()
                     .find_map(|(target, value)| (target == view).then_some(value));
-                if key != old || current.map(parse).transpose() != Ok(key) {
+                let needs_monitor =
+                    matches!(key, Some(Key::DoubleTap(_))) && !state.modifier_monitor;
+                if needs_monitor || key != old || current.map(parse).transpose() != Ok(key) {
                     hotkey = Some((view, old, key));
                     match (id, shortcut) {
                         (None, Some(value)) => next.shortcut = value.trim().to_owned(),
@@ -323,17 +377,31 @@ impl Shortcuts {
                 path,
                 state.saved.start_at_login,
                 menu_bar_change,
+                state.modifier_monitor,
             )
         };
 
         let global = app.global_shortcut();
         let mut registered_new = None;
-        if let Some((_, _, Some(key))) = hotkey.filter(|(_, old, key)| old != key) {
+        if let Some(key) = hotkey
+            .filter(|(_, old, key)| old != key)
+            .and_then(|(_, _, key)| key.and_then(Key::combination))
+        {
             if !global.is_registered(key) {
                 global.register(key).map_err(|_| AppError::HotkeyConflict)?;
                 registered_new = Some(key);
             }
         }
+        let started_monitor =
+            if !modifier_monitor && matches!(hotkey, Some((_, _, Some(Key::DoubleTap(_))))) {
+                match crate::platform::start_modifier_monitor(app, true) {
+                    Ok(()) => true,
+                    Err(AppError::HotkeyInputMonitoring) => false,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                false
+            };
         let autostart = app.autolaunch();
         let autostart_before = autostart.is_enabled().unwrap_or(previous_autostart);
         let update_start = |enabled| {
@@ -366,11 +434,15 @@ impl Shortcuts {
             if let Some(key) = registered_new {
                 let _ = global.unregister(key);
             }
+            if started_monitor {
+                crate::platform::stop_modifier_monitor();
+            }
             return Err(error);
         }
 
         let mut state = self.0.lock().unwrap();
         state.saved = next;
+        state.modifier_monitor |= started_monitor;
         if let Some((view, old, key)) = hotkey {
             state.active.remove(&view);
             if let Some(key) = key {
@@ -382,9 +454,20 @@ impl Shortcuts {
                     },
                 );
             }
+            if state.modifier_monitor
+                && !state
+                    .active
+                    .values()
+                    .any(|binding| matches!(binding.key, Key::DoubleTap(_)))
+            {
+                crate::platform::stop_modifier_monitor();
+                state.modifier_monitor = false;
+            }
             drop(state);
             let issue = old
-                .filter(|old| Some(*old) != key && global.unregister(*old).is_err())
+                .filter(|old| Some(*old) != key)
+                .and_then(Key::combination)
+                .filter(|old| global.unregister(*old).is_err())
                 .map(|_| AppError::Unavailable);
             state = self.0.lock().unwrap();
             if view == View::Search || issue.is_some() {
@@ -407,7 +490,7 @@ impl SavedSettings {
         ))
     }
 
-    fn check_conflict(&self, view: View, key: Shortcut) -> AppResult<()> {
+    fn check_conflict(&self, view: View, key: Key) -> AppResult<()> {
         if self
             .bindings()
             .any(|(other, value)| other != view && parse(value) == Ok(key))
@@ -419,11 +502,17 @@ impl SavedSettings {
 }
 
 impl State {
+    fn is_registered(&self, view: View) -> bool {
+        self.active
+            .get(&view)
+            .is_some_and(|binding| binding.key.combination().is_some() || self.modifier_monitor)
+    }
+
     fn snapshot(&self) -> Settings {
         Settings {
             revision: self.saved.revision,
             shortcut: self.saved.shortcut.clone(),
-            registered: self.active.contains_key(&View::Search),
+            registered: self.is_registered(View::Search),
             plugin_shortcuts: COMMANDS
                 .iter()
                 .filter_map(|command| {
@@ -434,7 +523,7 @@ impl State {
                         keywords: command.aliases,
                         enabled: self.saved.plugins.allows(view),
                         shortcut: self.saved.plugin_shortcuts.get(command.id).cloned(),
-                        registered: self.active.contains_key(&view),
+                        registered: self.is_registered(view),
                     })
                 })
                 .collect(),
@@ -448,18 +537,28 @@ impl State {
     }
 }
 
-fn parse(value: &str) -> AppResult<Shortcut> {
+fn parse(value: &str) -> AppResult<Key> {
     if value.len() > 64 {
         return Err(AppError::InvalidInput);
     }
-    let key: Shortcut = value.trim().parse().map_err(|_| AppError::InvalidInput)?;
+    let value = value.trim();
+    if let Some(modifier) = value.strip_prefix("DoubleTap:") {
+        return Ok(Key::DoubleTap(match modifier {
+            "Command" => Modifier::Command,
+            "Ctrl" => Modifier::Control,
+            "Alt" => Modifier::Option,
+            "Shift" => Modifier::Shift,
+            _ => return Err(AppError::InvalidInput),
+        }));
+    }
+    let key: Shortcut = value.parse().map_err(|_| AppError::InvalidInput)?;
     if !key
         .mods
         .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER)
     {
         return Err(AppError::InvalidInput);
     }
-    Ok(key)
+    Ok(Key::Combination(key))
 }
 
 fn write_settings(path: &std::path::Path, settings: &SavedSettings) -> io::Result<()> {
@@ -489,13 +588,19 @@ mod tests {
             },
         );
         assert_eq!(
-            shortcuts.accept_edge(key, ShortcutState::Pressed),
+            shortcuts.accept_edge(key.combination().unwrap(), ShortcutState::Pressed),
             Some(View::Search)
         );
-        assert_eq!(shortcuts.accept_edge(key, ShortcutState::Pressed), None);
-        assert_eq!(shortcuts.accept_edge(key, ShortcutState::Released), None);
         assert_eq!(
-            shortcuts.accept_edge(key, ShortcutState::Pressed),
+            shortcuts.accept_edge(key.combination().unwrap(), ShortcutState::Pressed),
+            None
+        );
+        assert_eq!(
+            shortcuts.accept_edge(key.combination().unwrap(), ShortcutState::Released),
+            None
+        );
+        assert_eq!(
+            shortcuts.accept_edge(key.combination().unwrap(), ShortcutState::Pressed),
             Some(View::Search)
         );
     }
@@ -511,6 +616,49 @@ mod tests {
             assert_eq!(patch.start_at_login, Some(enabled));
             assert!(patch.shortcut.is_none());
             assert!(patch.plugins.is_none());
+        }
+    }
+
+    #[test]
+    fn saved_double_tap_keeps_its_binding_and_needs_a_monitor_to_trigger() {
+        let mut saved = SavedSettings::default();
+        saved
+            .plugin_shortcuts
+            .insert("translation.open".into(), "DoubleTap:Command".into());
+        let saved: SavedSettings =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        let key = parse(&saved.plugin_shortcuts["translation.open"]).unwrap();
+        assert_eq!(key, Key::DoubleTap(Modifier::Command));
+        assert_eq!(
+            saved.check_conflict(View::Search, key),
+            Err(AppError::HotkeyConflict)
+        );
+        assert!(saved
+            .check_conflict(View::Search, parse("Command+Space").unwrap())
+            .is_ok());
+
+        let shortcuts = Shortcuts::default();
+        let mut state = shortcuts.0.lock().unwrap();
+        state.saved = saved;
+        state.active.insert(
+            View::Translation,
+            Binding {
+                key,
+                last_press: None,
+            },
+        );
+        assert!(!state.is_registered(View::Translation));
+        state.modifier_monitor = true;
+        assert!(state.is_registered(View::Translation));
+        #[cfg(target_os = "macos")]
+        {
+            drop(state);
+            assert_eq!(
+                shortcuts.double_tap_target(Modifier::Command),
+                Some(View::Translation)
+            );
+            shortcuts.set_recording(true);
+            assert_eq!(shortcuts.double_tap_target(Modifier::Command), None);
         }
     }
 
@@ -593,27 +741,27 @@ mod tests {
             }
         }
         assert_eq!(
-            shortcuts.accept_edge(clipboard, ShortcutState::Pressed),
+            shortcuts.accept_edge(clipboard.combination().unwrap(), ShortcutState::Pressed),
             Some(View::Clipboard)
         );
         assert_eq!(
-            shortcuts.accept_edge(translation, ShortcutState::Pressed),
+            shortcuts.accept_edge(translation.combination().unwrap(), ShortcutState::Pressed),
             Some(View::Translation)
         );
         assert_eq!(
-            shortcuts.accept_edge(favorites, ShortcutState::Pressed),
+            shortcuts.accept_edge(favorites.combination().unwrap(), ShortcutState::Pressed),
             Some(View::ClipboardFavorites)
         );
         assert_eq!(
-            shortcuts.accept_edge(clipboard, ShortcutState::Pressed),
+            shortcuts.accept_edge(clipboard.combination().unwrap(), ShortcutState::Pressed),
             None
         );
         assert_eq!(
-            shortcuts.accept_edge(clipboard, ShortcutState::Released),
+            shortcuts.accept_edge(clipboard.combination().unwrap(), ShortcutState::Released),
             None
         );
         assert_eq!(
-            shortcuts.accept_edge(clipboard, ShortcutState::Pressed),
+            shortcuts.accept_edge(clipboard.combination().unwrap(), ShortcutState::Pressed),
             Some(View::Clipboard)
         );
     }

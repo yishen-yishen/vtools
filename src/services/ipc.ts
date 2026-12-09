@@ -11,7 +11,7 @@ export interface LauncherSnapshot {
 }
 
 type ErrorCode = 'INVALID_INPUT' | 'STALE_SESSION' | 'STALE_REVISION' | 'UNAUTHORIZED'
-  | 'HOTKEY_CONFLICT' | 'STORAGE_ERROR' | 'UNAVAILABLE' | 'INTERNAL' | 'NOT_FOUND'
+  | 'HOTKEY_CONFLICT' | 'HOTKEY_INPUT_MONITORING' | 'STORAGE_ERROR' | 'UNAVAILABLE' | 'INTERNAL' | 'NOT_FOUND'
   | 'TIMEOUT' | 'NETWORK' | 'AUTH_FAILED' | 'RATE_LIMITED' | 'QUOTA_EXCEEDED' | 'CANCELLED' | 'CLIPBOARD_BUSY' | 'PERMISSION_DENIED'
 
 export interface Settings {
@@ -107,6 +107,7 @@ const messages: Record<ErrorCode, string> = {
   STALE_REVISION: '设置已更新，请重试。',
   UNAUTHORIZED: '当前窗口无法执行此操作。',
   HOTKEY_CONFLICT: '无法注册此快捷键，请更换组合键。',
+  HOTKEY_INPUT_MONITORING: '双击修饰键需要「输入监控」权限。请在 macOS「隐私与安全性 → 输入监控」中允许 VTools，重启应用后再试。',
   STORAGE_ERROR: '无法读取或保存设置。',
   UNAVAILABLE: '操作暂时不可用，请重试。',
   INTERNAL: '操作失败，请重试。',
