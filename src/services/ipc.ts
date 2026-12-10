@@ -135,7 +135,8 @@ export const ipc = {
   ready: () => invoke<LauncherSnapshot>('launcher_ready'),
   back: (sessionId: string) => invoke<void>('launcher_back', { sessionId }),
   hide: (sessionId: string) => invoke<void>('launcher_hide', { sessionId }),
-  resize: (sessionId: string, height: number) => invoke<void>('launcher_resize', { sessionId, height }),
+  resize: (sessionId: string, size: { kind: 'search'; expanded: boolean } | { kind: 'plugin'; height: number }) =>
+    invoke<void>('launcher_resize', { sessionId, size }),
   openSettings: (sessionId: string) => invoke<void>('launcher_open_settings', { sessionId }),
   appIcon: (sessionId: string, key: string) => invoke<ArrayBuffer | number[]>('app_icon', { sessionId, key }),
   search: (sessionId: string, requestId: number, text: string) =>

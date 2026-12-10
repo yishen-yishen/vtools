@@ -4,7 +4,7 @@ use crate::core::PublicError;
 use crate::core::{
     on_main, open_settings,
     shortcut::{Settings, Shortcuts},
-    window::{Launcher, Snapshot},
+    window::{Launcher, Resize, Snapshot},
     AppError, AppResult,
 };
 
@@ -38,11 +38,11 @@ pub(crate) async fn launcher_hide(
 pub(crate) async fn launcher_resize(
     caller: WebviewWindow,
     session_id: String,
-    height: f64,
+    size: Resize,
 ) -> Result<(), PublicError> {
     check_window(&caller, "launcher")?;
     Ok(on_main(caller.app_handle().clone(), move |app| {
-        app.state::<Launcher>().resize(app, &session_id, height)
+        app.state::<Launcher>().resize(app, &session_id, size)
     })
     .await?)
 }

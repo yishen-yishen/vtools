@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{
     window::Monitor, AppHandle, Emitter, EventTarget, Manager, PhysicalPosition, PhysicalSize,
     WebviewWindow,
@@ -14,6 +14,7 @@ use crate::platform;
 
 // The search bar is 64 CSS pixels tall plus the panel's two 1px borders.
 pub(super) const INITIAL_HEIGHT: f64 = 66.0;
+const SEARCH_HEIGHT: f64 = 550.0;
 const MAX_HEIGHT: f64 = 600.0;
 const FOCUS_GRACE: Duration = Duration::from_millis(250);
 const BLUR_DELAY: Duration = Duration::from_millis(100);
@@ -38,6 +39,13 @@ pub(crate) enum View {
     ClipboardFavorites,
     Shutdown,
     Sleep,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum Resize {
+    Search { expanded: bool },
+    Plugin { height: f64 },
 }
 
 #[derive(Clone, Serialize)]
@@ -78,7 +86,8 @@ struct Session {
     focus_epoch: u64,
     foreground: Option<platform::Foreground>,
     monitor: Option<Monitor>,
-    height: f64,
+    plugin_height: f64,
+    search_expanded: bool,
     placement: Option<Placement>,
 }
 
@@ -149,8 +158,13 @@ impl Launcher {
             app.state::<crate::plugins::translation::Service>()
                 .cancel_all();
         }
+        let positioned = if view == View::Search && old != view {
+            launcher_window(app).and_then(|window| self.position(&window, false))
+        } else {
+            Ok(())
+        };
         self.emit(app);
-        Ok(())
+        positioned
     }
 
     pub fn suppress_blur(&self, session: &str) -> AppResult<()> {
@@ -244,7 +258,8 @@ impl Launcher {
             focus_epoch: 0,
             foreground,
             monitor,
-            height: INITIAL_HEIGHT,
+            plugin_height: INITIAL_HEIGHT,
+            search_expanded: false,
             placement: None,
         });
         drop(state);
@@ -386,16 +401,23 @@ impl Launcher {
         });
     }
 
-    pub fn resize(&self, app: &AppHandle, id: &str, height: f64) -> AppResult<()> {
-        if !height.is_finite() || height <= 0.0 {
-            return Err(AppError::InvalidInput);
-        }
+    pub fn resize(&self, app: &AppHandle, id: &str, size: Resize) -> AppResult<()> {
         let mut state = self.0.lock().unwrap();
         if !state.valid(id) {
             return Err(AppError::StaleSession);
         }
-        state.session.as_mut().expect("visible session").height =
-            height.clamp(INITIAL_HEIGHT, MAX_HEIGHT);
+        let view = state.view;
+        let session = state.session.as_mut().expect("visible session");
+        match (view, size) {
+            (View::Search, Resize::Search { expanded }) => session.search_expanded = expanded,
+            (View::Search, Resize::Plugin { .. }) | (_, Resize::Search { .. }) => return Ok(()),
+            (_, Resize::Plugin { height }) => {
+                if !height.is_finite() || height <= 0.0 {
+                    return Err(AppError::InvalidInput);
+                }
+                session.plugin_height = height.clamp(INITIAL_HEIGHT, MAX_HEIGHT);
+            }
+        }
         drop(state);
         self.position(&launcher_window(app)?, false)
     }
@@ -422,8 +444,12 @@ impl Launcher {
         let state = self.0.lock().unwrap();
         let session = state.session.as_ref().ok_or(AppError::StaleSession)?;
         let id = session.id.clone();
+        let height = match state.view {
+            View::Search if session.search_expanded => SEARCH_HEIGHT,
+            View::Search => INITIAL_HEIGHT,
+            _ => session.plugin_height,
+        };
         let Some(monitor) = &session.monitor else {
-            let height = session.height;
             drop(state);
             window
                 .set_size(tauri::LogicalSize::new(680.0, height))
@@ -441,7 +467,7 @@ impl Launcher {
                 size: work.size,
             },
             scale,
-            session.height,
+            height,
         );
         if session.placement == Some(next) {
             return Ok(());
@@ -517,7 +543,8 @@ mod tests {
                 blur_grace: None,
                 focus_epoch: 0,
                 monitor: None,
-                height: INITIAL_HEIGHT,
+                plugin_height: INITIAL_HEIGHT,
+                search_expanded: false,
                 placement: None,
             }),
             ..Default::default()

@@ -28,8 +28,15 @@ body[data-window='settings'] { background: var(--surface); }
   background: light-dark(rgb(251 250 253 / .82), rgb(34 33 41 / .84));
 }
 
+.search-panel:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+
 .search-bar {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   min-height: 64px;
   gap: 16px;
@@ -78,7 +85,7 @@ body[data-window='settings'] { background: var(--surface); }
   height: 32px;
 }
 
-.result-scroll { max-height: 450px; overflow-y: auto; border-top: 1px solid var(--border); }
+.result-scroll { flex: 1; min-height: 0; overflow-y: auto; border-top: 1px solid var(--border); }
 .action-list { list-style: none; padding: 7px; margin: 0; }
 .action-row {
   min-height: 48px;
@@ -120,6 +127,7 @@ kbd {
 .empty { padding: 19px 20px; color: var(--muted); }
 .launcher-footer {
   display: flex;
+  flex-shrink: 0;
   justify-content: flex-end;
   gap: 16px;
   border-top: 1px solid var(--border);

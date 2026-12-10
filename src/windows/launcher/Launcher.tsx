@@ -1,5 +1,5 @@
 import { convertFileSrc } from '@tauri-apps/api/core'
-import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { subscribe, subscribeLauncher } from '../../services/events'
 import { describeError, ipc, type AppStatus, type LauncherSnapshot, type SearchResult } from '../../services/ipc'
 import { TranslationView } from '../../plugins/TranslationView'
@@ -51,27 +51,27 @@ function useLauncherEscape(enabled: boolean, dismiss: () => void) {
   }, [enabled])
 }
 
-function useResize(id: string, panel: { current: HTMLElement | null }, active: boolean, onError: (message: string) => void) {
+function useResize(id: string, panel: { current: HTMLElement | null }, onError: (message: string) => void) {
   useEffect(() => {
     const element = panel.current
-    if (!element || !active) return
+    if (!element) return
     let height = 0
     let disposed = false
     const observer = new ResizeObserver(() => {
       const next = Math.ceil(element.getBoundingClientRect().height)
       if (height === next || next <= 0) return
       height = next
-      void ipc.resize(id, height).catch((failure) => { if (!disposed) onError(describeError(failure)) })
+      void ipc.resize(id, { kind: 'plugin', height }).catch((failure) => { if (!disposed) onError(describeError(failure)) })
     })
     observer.observe(element)
     return () => { disposed = true; observer.disconnect() }
-  }, [id, panel, active, onError])
+  }, [id, panel, onError])
 }
 
 function PluginFrame({ id, glass, view, sequence }: { id: string; glass: boolean; view: Exclude<LauncherSnapshot['view'], 'search'>; sequence: RefObject<number> }) {
   const panel = useRef<HTMLElement>(null)
   const [error, setError] = useState('')
-  useResize(id, panel, true, setError)
+  useResize(id, panel, setError)
   function back() {
     void ipc.back(id).catch((failure) => setError(describeError(failure)))
   }
@@ -132,6 +132,7 @@ function Session({ id, glass, activeView }: { id: string; glass: boolean; active
   const acting = useRef(false)
   const searchId = useRef(0)
   const actionId = useRef(0)
+  const resizeQueue = useRef(Promise.resolve())
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState('')
   const [results, setResults] = useState<SearchResult[]>([])
@@ -139,8 +140,25 @@ function Session({ id, glass, activeView }: { id: string; glass: boolean; active
   const [revision, setRevision] = useState(0)
   const [error, setError] = useState('')
   const hasQuery = query.trim().length > 0
-  const visibleResults = hasQuery && resolvedQuery === query ? results : []
-  const active = visibleResults.find((result) => result.id === selected) ?? visibleResults[0]
+  const ready = hasQuery && resolvedQuery === query
+  const active = results.find((result) => result.id === selected) ?? results[0]
+
+  useEffect(() => {
+    if (!activeView) return
+    let disposed = false
+    resizeQueue.current = resizeQueue.current.then(async () => {
+      if (!disposed) await ipc.resize(id, { kind: 'search', expanded: hasQuery })
+    }).catch((failure) => {
+      if (!disposed) setError(describeError(failure))
+    })
+    return () => { disposed = true }
+  }, [activeView, hasQuery, id])
+
+  useLayoutEffect(() => {
+    if (activeView && active) {
+      document.getElementById(`action-${active.id}`)?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [activeView, active])
 
   useEffect(() => {
     if (!activeView) return
@@ -158,14 +176,14 @@ function Session({ id, glass, activeView }: { id: string; glass: boolean; active
     const request = ++searchId.current
     const timer = window.setTimeout(() => {
       void ipc.search(id, request, query).then((response) => {
-        if (disposed || response.sessionId !== id || response.requestId !== request) return
+        if (disposed || searchId.current !== request || response.sessionId !== id || response.requestId !== request) return
         setResults(response.results)
         setSelected((previous) => response.results.some((result) => result.id === previous)
           ? previous : response.results[0]?.id ?? '')
         setResolvedQuery(query)
         setError('')
       }).catch((failure) => {
-        if (!disposed) setError(describeError(failure))
+        if (!disposed && searchId.current === request) setError(describeError(failure))
       })
     }, 20)
     return () => { disposed = true; window.clearTimeout(timer) }
@@ -174,7 +192,6 @@ function Session({ id, glass, activeView }: { id: string; glass: boolean; active
   useEffect(() => subscribe<number>('settings://changed', () =>
     setRevision((old) => old + 1)), [])
 
-  useResize(id, panel, activeView, setError)
   useLauncherEscape(activeView, () => { void execute(() => ipc.hide(id)) })
 
   async function execute(operation: () => Promise<unknown>) {
@@ -192,7 +209,7 @@ function Session({ id, glass, activeView }: { id: string; glass: boolean; active
 
   function choose(result: SearchResult) {
     const action = result.actions.find((action) => action.primary)
-    if (resolvedQuery === query && action) {
+    if (ready && action) {
       void execute(() => ipc.execute(id, ++actionId.current, result.id, action.id))
     }
   }
@@ -206,36 +223,36 @@ function Session({ id, glass, activeView }: { id: string; glass: boolean; active
       void execute(() => ipc.openSettings(id))
     } else if (action === 'execute') {
       if (active) choose(active)
-    } else if (active) {
+    } else if (ready && active) {
       const step = action === 'next' ? 1 : -1
-      const next = visibleResults[(visibleResults.indexOf(active) + step + visibleResults.length) % visibleResults.length]
+      const next = results[(results.indexOf(active) + step + results.length) % results.length]
       setSelected(next.id)
-      document.getElementById(`action-${next.id}`)?.scrollIntoView({ block: 'nearest' })
     }
   }
 
   return (
-    <main ref={panel} hidden={!activeView} className={glass ? 'launcher glass' : 'launcher'} onKeyDown={onKeyDown}>
+    <main ref={panel} hidden={!activeView} className={glass ? 'launcher search-panel glass' : 'launcher search-panel'} onKeyDown={onKeyDown}>
       <div className="search-bar">
         <span className="search-glyph" aria-hidden="true" />
         <input
           ref={input}
           className="search-field"
           aria-label="搜索应用和命令"
-          aria-controls={hasQuery && visibleResults.length ? 'launcher-actions' : undefined}
+          aria-controls={hasQuery ? 'launcher-actions' : undefined}
           role="combobox"
-          aria-expanded={visibleResults.length > 0}
+          aria-expanded={hasQuery}
           aria-activedescendant={active ? `action-${active.id}` : undefined}
           placeholder="搜索应用和命令"
           value={query}
           onChange={(event) => {
             const next = event.target.value
+            searchId.current += 1
             setQuery(next)
+            setSelected('')
+            setResolvedQuery(undefined)
+            setError('')
             if (!next.trim()) {
               setResults([])
-              setSelected('')
-              setResolvedQuery(undefined)
-              setError('')
             }
           }}
           onCompositionStart={() => { composing.current = true }}
@@ -246,36 +263,35 @@ function Session({ id, glass, activeView }: { id: string; glass: boolean; active
         />
         <button className="settings-button" type="button" aria-label="设置" onClick={() => void execute(() => ipc.openSettings(id))}>⚙</button>
       </div>
-      {hasQuery && (visibleResults.length > 0 || resolvedQuery === query || error) && (
+      {hasQuery && (
         <>
           <div className="result-scroll">
-            {visibleResults.length > 0 && (
-              <ul id="launcher-actions" className="action-list" role="listbox" aria-label="搜索结果">
-                {visibleResults.map((result) => (
-                  <li
-                    key={result.id}
-                    id={`action-${result.id}`}
-                    role="option"
-                    aria-selected={active?.id === result.id}
-                    className="action-row"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => choose(result)}
-                  >
-                    <ResultIcon key={result.iconKey ?? result.id} result={result} sessionId={id} />
-                    <span className="result-title">{result.title}</span>
-                    {result.subtitle && <span className="result-subtitle">{result.subtitle}</span>}
-                    <span className="result-side">
-                      <span className="result-category">{resultCategories[result.kind]}</span>
-                      <span className="result-enter" aria-hidden="true">{active?.id === result.id ? '↵' : ''}</span>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {visibleResults.length === 0 && resolvedQuery === query && <p className="empty" role="status">没有匹配的应用或命令</p>}
+            <ul id="launcher-actions" className="action-list" role="listbox" aria-label="搜索结果" aria-busy={!ready && !error}>
+              {results.map((result) => (
+                <li
+                  key={result.id}
+                  id={`action-${result.id}`}
+                  role="option"
+                  aria-selected={active?.id === result.id}
+                  aria-disabled={!ready}
+                  className="action-row"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => choose(result)}
+                >
+                  <ResultIcon key={result.iconKey ?? result.id} result={result} sessionId={id} />
+                  <span className="result-title">{result.title}</span>
+                  {result.subtitle && <span className="result-subtitle">{result.subtitle}</span>}
+                  <span className="result-side">
+                    <span className="result-category">{resultCategories[result.kind]}</span>
+                    <span className="result-enter" aria-hidden="true">{active?.id === result.id ? '↵' : ''}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {results.length === 0 && ready && <p className="empty" role="status">没有匹配的应用或命令</p>}
             {error && <p className="message error" role="alert">{error}</p>}
           </div>
-          {visibleResults.length > 0 && (
+          {results.length > 0 && (
             <footer className="launcher-footer">
               <span>↑ ↓ 选择</span>
               <span>Enter 打开</span>
