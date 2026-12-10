@@ -9,12 +9,8 @@
   },
   "scripts": {
     "dev": "node scripts/tauri.mjs dev",
-    "dev:web": "vite",
-    "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit",
-    "lint": "eslint src",
-    "test": "vitest run",
-    "tauri": "node scripts/tauri.mjs"
+    "package:test": "node scripts/tauri.mjs build --debug",
+    "package:prod": "node scripts/tauri.mjs build"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",

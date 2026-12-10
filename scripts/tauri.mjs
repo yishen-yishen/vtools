@@ -14,7 +14,7 @@ if (cargo.error?.code === 'ENOENT' && existsSync(join(bin, 'cargo'))) {
 }
 
 try {
-  await cli.run(process.argv.slice(2), 'pnpm tauri')
+  await cli.run(process.argv.slice(2), 'pnpm exec tauri')
 } catch (error) {
   cli.logError(error.message)
   process.exitCode = 1

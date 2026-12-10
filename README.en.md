@@ -10,12 +10,12 @@ Use the versions specified in `.node-version`, `package.json`, and `rust-toolcha
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm tauri dev
+pnpm dev
 ```
 
-`pnpm dev` also launches the desktop app. `pnpm dev:web` runs Vite only. If Cargo is missing from PATH and the workspace has a toolchain in `.local/toolchain`, the launcher script will try that toolchain.
+If Cargo is missing from PATH and the workspace has a toolchain in `.local/toolchain`, the launcher script will try that toolchain.
 
-To debug automatic paste on macOS, run `pnpm tauri build --debug --bundles app` and open the resulting `.app` from Finder. Rebuilding a development app can invalidate its existing Accessibility authorization while System Settings still shows the switch as enabled. If that happens, remove the old entry and add the current `.app` back to the Accessibility list under Privacy & Security.
+To debug automatic paste on macOS, run `pnpm package:test --bundles app` and open the resulting `.app` from Finder. Rebuilding a development app can invalidate its existing Accessibility authorization while System Settings still shows the switch as enabled. If that happens, remove the old entry and add the current `.app` back to the Accessibility list under Privacy & Security.
 
 The default shortcut is Command+Space on macOS and Ctrl+Space on Windows. If it conflicts with another shortcut, open the launcher from the menu bar or system tray to change it. On macOS, the menu bar icon can be hidden under **Settings → General**. The launcher uses an opaque panel that follows the system appearance. To test native window materials, set `VTOOLS_TRY_GLASS=1` before launching.
 
@@ -36,20 +36,20 @@ On macOS, click a shortcut recorder, then quickly press and release Command, Con
 ## Checks and packaging
 
 ```sh
-pnpm lint
-pnpm typecheck
-pnpm test
-pnpm build
+pnpm exec eslint src
+pnpm exec tsc --noEmit
+pnpm exec vitest run
+pnpm exec vite build
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
-Build each package on its target operating system. On macOS without a desktop session, `CI=true` skips the Finder window styling step.
+On the target operating system, run `pnpm package:test` for a debug package or `pnpm package:prod` for a release package. macOS builds a DMG and Windows builds an NSIS installer (EXE) by default. On macOS without a desktop session, `CI=true` skips the Finder window styling step.
 
 ```sh
-CI=true pnpm tauri build --target aarch64-apple-darwin --bundles dmg --ci -- --locked
-pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --ci -- --locked
+CI=true pnpm package:prod --target aarch64-apple-darwin --bundles dmg --ci -- --locked
+pnpm package:prod --target x86_64-pc-windows-msvc --bundles nsis --ci -- --locked
 ```
 
 The [desktop packages workflow](.github/workflows/packages.yml) produces development packages and SHA-256 checksum files. Production distribution requires Developer ID signing and notarization on macOS and Authenticode signing and timestamping on Windows. The Windows installer uses the online WebView2 Bootstrapper.

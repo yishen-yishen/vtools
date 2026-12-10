@@ -1,10 +1,11 @@
 import { convertFileSrc } from '@tauri-apps/api/core'
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { subscribe, subscribeLauncher } from '../../services/events'
 import { describeError, ipc, type AppStatus, type LauncherSnapshot, type SearchResult } from '../../services/ipc'
 import { TranslationView } from '../../plugins/TranslationView'
 import { ClipboardView } from '../../plugins/ClipboardView'
 import { launcherAction } from './keyboard'
+import { useEscape } from '../useEscape'
 
 export function Launcher() {
   const [snapshot, setSnapshot] = useState<LauncherSnapshot>()
@@ -26,29 +27,6 @@ function ActiveLauncher({ id, glass, view }: { id: string; glass: boolean; view:
       {view !== 'search' && <PluginFrame id={id} glass={glass} view={view} sequence={view === 'translation' ? translationSequence : clipboardSequence} />}
     </>
   )
-}
-
-function useLauncherEscape(enabled: boolean, dismiss: () => void) {
-  const onDismiss = useEffectEvent(dismiss)
-  useEffect(() => {
-    if (!enabled) return
-    let composingTarget: EventTarget | null = null
-    const startComposition = (event: CompositionEvent) => { composingTarget = event.target }
-    const endComposition = () => { composingTarget = null }
-    const keydown = (event: globalThis.KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || launcherAction(event, composingTarget === event.target) !== 'hide') return
-      event.preventDefault()
-      onDismiss()
-    }
-    window.addEventListener('compositionstart', startComposition, true)
-    window.addEventListener('compositionend', endComposition, true)
-    window.addEventListener('keydown', keydown)
-    return () => {
-      window.removeEventListener('compositionstart', startComposition, true)
-      window.removeEventListener('compositionend', endComposition, true)
-      window.removeEventListener('keydown', keydown)
-    }
-  }, [enabled])
 }
 
 function useResize(id: string, panel: { current: HTMLElement | null }, onError: (message: string) => void) {
@@ -75,7 +53,7 @@ function PluginFrame({ id, glass, view, sequence }: { id: string; glass: boolean
   function back() {
     void ipc.back(id).catch((failure) => setError(describeError(failure)))
   }
-  useLauncherEscape(true, back)
+  useEscape(true, back)
   return (
     <main ref={panel} className={glass ? 'launcher glass' : 'launcher'} onKeyDown={(event) => {
       const action = launcherAction(event.nativeEvent, false)
@@ -192,7 +170,7 @@ function Session({ id, glass, activeView }: { id: string; glass: boolean; active
   useEffect(() => subscribe<number>('settings://changed', () =>
     setRevision((old) => old + 1)), [])
 
-  useLauncherEscape(activeView, () => { void execute(() => ipc.hide(id)) })
+  useEscape(activeView, () => { void execute(() => ipc.hide(id)) })
 
   async function execute(operation: () => Promise<unknown>) {
     if (acting.current) return

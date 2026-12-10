@@ -10,12 +10,12 @@ VTools 是 macOS 和 Windows 的常驻启动器。呼出后可以用中英文名
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm tauri dev
+pnpm dev
 ```
 
-`pnpm dev` 同样启动桌面应用，`pnpm dev:web` 仅启动 Vite。终端找不到 Cargo 时，脚本会尝试工作区的 `.local/toolchain`。
+终端找不到 Cargo 时，脚本会尝试工作区的 `.local/toolchain`。
 
-在 macOS 上调试自动粘贴时，可以用 `pnpm tauri build --debug --bundles app` 生成 `.app` 并从 Finder 启动。开发版重新编译后，macOS 可能判定现有辅助功能授权与当前签名不匹配，即使设置中的开关仍显示开启。遇到这种情况，请移除旧条目，再把当前 `.app` 加回「隐私与安全性」中的辅助功能授权列表。
+在 macOS 上调试自动粘贴时，可以用 `pnpm package:test --bundles app` 生成 `.app` 并从 Finder 启动。开发版重新编译后，macOS 可能判定现有辅助功能授权与当前签名不匹配，即使设置中的开关仍显示开启。遇到这种情况，请移除旧条目，再把当前 `.app` 加回「隐私与安全性」中的辅助功能授权列表。
 
 默认热键为 macOS 的 Command+Space 和 Windows 的 Ctrl+Space。热键冲突时可从菜单栏或系统托盘打开启动器、改键。macOS 可在「设置 → 通用」隐藏菜单栏图标。窗口默认采用随系统主题变化的不透明面板。需要验证原生材质时，在启动前设置 `VTOOLS_TRY_GLASS=1`。
 
@@ -36,20 +36,20 @@ pnpm tauri dev
 ## 验证与打包
 
 ```sh
-pnpm lint
-pnpm typecheck
-pnpm test
-pnpm build
+pnpm exec eslint src
+pnpm exec tsc --noEmit
+pnpm exec vitest run
+pnpm exec vite build
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
-在各目标操作系统上构建。无桌面会话的 macOS 打包可用 `CI=true` 跳过 Finder 的窗口装饰步骤。
+在目标系统上运行 `pnpm package:test` 生成 Debug 测试包，或运行 `pnpm package:prod` 生成 Release 生产包。macOS 默认生成 DMG，Windows 默认生成 NSIS 安装程序（EXE）。无桌面会话的 macOS 打包可用 `CI=true` 跳过 Finder 的窗口装饰步骤。
 
 ```sh
-CI=true pnpm tauri build --target aarch64-apple-darwin --bundles dmg --ci -- --locked
-pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --ci -- --locked
+CI=true pnpm package:prod --target aarch64-apple-darwin --bundles dmg --ci -- --locked
+pnpm package:prod --target x86_64-pc-windows-msvc --bundles nsis --ci -- --locked
 ```
 
 [双平台制品工作流](.github/workflows/packages.yml)生成开发包和 SHA-256 校验文件。正式分发需要使用受保护的发布环境，为 macOS 应用进行 Developer ID 签名和公证，为 Windows 制品进行 Authenticode 签名和时间戳。Windows 安装包使用联网的 WebView2 Bootstrapper。

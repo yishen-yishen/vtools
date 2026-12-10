@@ -7,6 +7,11 @@ rust-version = "1.94"
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 
+[profile.release.build-override]
+# Rust 1.94 can misalign stripped proc-macro dylibs, which macOS 27 rejects.
+# Keep build dependencies unstripped until the pinned toolchain includes the fix.
+strip = "none"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -1,3 +1,4 @@
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { subscribe } from '../../services/events'
 import {
@@ -5,6 +6,7 @@ import {
 } from './record-shortcut'
 import { targetLanguages } from '../../plugins/languages'
 import { describeError, ipc, type AppStatus, type CaptureStatus, type PluginPreferences, type Settings } from '../../services/ipc'
+import { useEscape } from '../useEscape'
 
 const pages = [
   { id: 'general', title: '通用' },
@@ -19,6 +21,10 @@ export function SettingsWindow() {
   const [page, setPage] = useState<Page>('general')
   const [error, setError] = useState('')
   const content = useRef<HTMLElement>(null)
+
+  useEscape(true, () => {
+    void getCurrentWindow().close().catch((failure) => setError(describeError(failure)))
+  })
 
   const acceptSettings = useCallback((incoming: Settings) => {
     setSettings((current) => !current || incoming.revision >= current.revision ? incoming : current)

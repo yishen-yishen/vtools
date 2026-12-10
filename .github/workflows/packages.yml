@@ -36,9 +36,9 @@ jobs:
           key: ${{ matrix.target }}
       - run: rustup target add ${{ matrix.target }}
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test
+      - run: pnpm exec vitest run
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
-      - run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} --ci -- --locked
+      - run: pnpm package:prod --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} --ci -- --locked
       - name: Write SHA-256 checksum
         shell: pwsh
         run: |

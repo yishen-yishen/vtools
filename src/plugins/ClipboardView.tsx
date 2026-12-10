@@ -15,11 +15,12 @@ export function ClipboardView({ sessionId, sequence: request, list }: {
   const isFavorites = list === 'favorites'
   const searchLabel = isFavorites ? '搜索剪贴板收藏' : '搜索剪贴板历史'
   const input = useRef<HTMLInputElement>(null)
+  const results = useRef<HTMLUListElement>(null)
+  const pagination = useRef<{ cursor: string | null } | null>(null)
   const composition = useRef(false)
   const [query, setQuery] = useState('')
   const [items, setItems] = useState<ClipboardItem[]>([])
   const [status, setStatus] = useState<CaptureStatus>()
-  const [cursor, setCursor] = useState<string | null>(null)
   const [selected, setSelected] = useState('')
   const [previewId, setPreviewId] = useState<string>()
   const [error, setError] = useState('')
@@ -39,17 +40,54 @@ export function ClipboardView({ sessionId, sequence: request, list }: {
   }, [isFavorites])
 
   useEffect(() => {
-    let live = true
+    const current: { cursor: string | null } = { cursor: null }
+    pagination.current = current
     const timer = window.setTimeout(() => {
       void ipc.clipboardPage(sessionId, query, list).then((page) => {
-        if (!live) return
+        if (pagination.current !== current) return
         setItems(page.items)
         setStatus(page.status)
-        setCursor(page.cursor)
-      }).catch((failure) => { if (live) setError(describeError(failure)) })
+        current.cursor = page.cursor
+      }).catch((failure) => {
+        if (pagination.current === current) setError(describeError(failure))
+      })
     }, 30)
-    return () => { live = false; window.clearTimeout(timer) }
+    return () => {
+      if (pagination.current === current) pagination.current = null
+      window.clearTimeout(timer)
+    }
   }, [sessionId, query, list, revision])
+
+  async function loadNextPage(container: HTMLUListElement) {
+    const current = pagination.current
+    const cursor = current?.cursor
+    if (!current || !cursor || container.scrollHeight - container.scrollTop - container.clientHeight > 2) return
+    current.cursor = null
+    let replace = false
+    try {
+      const page = await ipc.clipboardPage(sessionId, query, list, cursor).catch((failure: unknown) => {
+        if (pagination.current === current && typeof failure === 'object'
+          && failure !== null && 'code' in failure && failure.code === 'STALE_REVISION') {
+          replace = true
+          return ipc.clipboardPage(sessionId, query, list)
+        }
+        throw failure
+      })
+      if (pagination.current !== current) return
+      setItems((existing) => {
+        if (replace) return page.items
+        const ids = new Set(existing.map((item) => item.id))
+        return [...existing, ...page.items.filter((item) => !ids.has(item.id))]
+      })
+      setStatus(page.status)
+      current.cursor = page.cursor
+      setError('')
+    } catch (failure) {
+      if (pagination.current !== current) return
+      current.cursor = cursor
+      setError(describeError(failure))
+    }
+  }
 
   async function operation(work: () => Promise<void>) {
     if (pending.current) return
@@ -99,13 +137,19 @@ export function ClipboardView({ sessionId, sequence: request, list }: {
         role="combobox" aria-expanded={items.length > 0} aria-controls="clipboard-items"
         aria-activedescendant={active ? `clip-${active.id}` : undefined}
         onCompositionStart={() => { composition.current = true }} onCompositionEnd={() => { composition.current = false }}
-        value={query} maxLength={100} onChange={(event) => { setQuery(event.target.value); setPreviewId(undefined) }} />
+        value={query} maxLength={100} onChange={(event) => {
+          pagination.current = null
+          setQuery(event.target.value)
+          setPreviewId(undefined)
+          if (results.current) results.current.scrollTop = 0
+        }} />
       {!isFavorites && status && status.phase !== 'recording' && status.phase !== 'starting' && <p className="help" role="status">
         {status.phase === 'permission' ? '请在系统隐私设置中允许访问剪贴板。'
           : '剪贴板采集暂不可用。'}
         {' '}<button className="text-button" type="button" onClick={() => void ipc.openSettings(sessionId)}>打开设置</button>
       </p>}
-      <ul id="clipboard-items" className="action-list clipboard-list" role="listbox" aria-label={isFavorites ? '收藏条目' : '历史条目'}>
+      <ul id="clipboard-items" ref={results} className="action-list clipboard-list" role="listbox"
+        aria-label={isFavorites ? '收藏条目' : '历史条目'} onScroll={(event) => void loadNextPage(event.currentTarget)}>
         {items.map((item) => (
           <li id={`clip-${item.id}`} className="action-row" key={item.id} role="option"
             aria-selected={item.id === active?.id}
@@ -120,19 +164,6 @@ export function ClipboardView({ sessionId, sequence: request, list }: {
         ))}
       </ul>
       {items.length === 0 && <p className="help">{isFavorites ? '没有匹配的收藏条目' : '没有匹配的历史条目'}</p>}
-      {cursor && <button type="button" className="plugin-button" onClick={() => void operation(async () => {
-        try {
-          const page = await ipc.clipboardPage(sessionId, query, list, cursor)
-          setItems((existing) => [...existing, ...page.items])
-          setCursor(page.cursor)
-        } catch (failure) {
-          if (typeof failure === 'object' && failure !== null && 'code' in failure && failure.code === 'STALE_REVISION') {
-            const page = await ipc.clipboardPage(sessionId, query, list)
-            setItems(page.items)
-            setCursor(page.cursor)
-          } else throw failure
-        }
-      })}>加载更多</button>}
       {previewed && (
         <ClipboardPreview key={previewed.id} sessionId={sessionId} id={previewed.id} list={list} onClose={() => setPreviewId(undefined)} />
       )}

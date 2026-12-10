@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "io.vtools.launcher",
   "build": {
-    "beforeDevCommand": "pnpm dev:web",
+    "beforeDevCommand": "pnpm exec vite",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "pnpm exec tsc --noEmit && pnpm exec vite build",
     "frontendDist": "../dist"
   },
   "app": {

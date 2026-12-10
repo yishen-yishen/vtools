@@ -29,6 +29,7 @@ use crate::{
 };
 
 const MAX_ROWS: u32 = 200;
+const PAGE_SIZE: usize = 30;
 const MAX_TOTAL: i64 = 40 * 1024 * 1024;
 const RETENTION: i64 = 7 * 86_400_000;
 type Work = Box<dyn FnOnce(&mut Option<Connection>) + Send>;
@@ -266,9 +267,10 @@ impl History {
                 let status = state.status();
                 let revision = list.revision(status);
                 let before = parse_cursor(cursor.as_deref(), revision)?;
-                let items = read_page(db, list, &query, before)?;
-                let cursor = (items.len() == 30).then(|| {
-                    let last = &items[29];
+                let mut items = read_page(db, list, &query, before)?;
+                let cursor = (items.len() > PAGE_SIZE).then(|| {
+                    items.truncate(PAGE_SIZE);
+                    let last = &items[PAGE_SIZE - 1];
                     format!("{}:{}:{}", revision, last.last_seen_at, last.id)
                 });
                 Ok(Page {
@@ -599,13 +601,18 @@ fn read_page(db: &Connection, list: List, query: &str, before: (i64, i64)) -> Ap
         .prepare(&format!(
             "SELECT id,kind,preview,last_seen_at,{favorite} FROM {} AS item
         WHERE instr(searchable, ?1) > 0 AND (last_seen_at < ?2 OR (last_seen_at = ?2 AND id < ?3))
-        ORDER BY last_seen_at DESC, id DESC LIMIT 30",
+        ORDER BY last_seen_at DESC, id DESC LIMIT ?4",
             list.table(),
         ))
         .map_err(storage)?;
     let rows = query_rows
         .query_map(
-            params![query.trim().to_lowercase(), before.0, before.1],
+            params![
+                query.trim().to_lowercase(),
+                before.0,
+                before.1,
+                (PAGE_SIZE + 1) as i64
+            ],
             |row| {
                 let id: i64 = row.get(0)?;
                 let kind: String = row.get(1)?;
@@ -738,6 +745,34 @@ mod tests {
         assert!(read_page(&db, List::History, "", (now() + 1, 100))
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn search_matches_full_text_beyond_the_first_page_in_both_lists() {
+        let root = tempfile::tempdir().unwrap();
+        let mut db = init(root.path().to_owned()).unwrap();
+        let before = parse_cursor(None, 0).unwrap();
+        let text = format!("{} OlderMatch", "x".repeat(180));
+        capture(&mut db, Content::Text(text), || true).unwrap();
+        let id = parse_id(&read_page(&db, List::History, "", before).unwrap()[0].id).unwrap();
+        add_favorite(&db, id).unwrap();
+
+        for index in 0..=PAGE_SIZE {
+            let text = format!("Recent entry {index}");
+            capture(&mut db, Content::Text(text.clone()), || true).unwrap();
+            let items = read_page(&db, List::History, &text, before).unwrap();
+            add_favorite(&db, parse_id(&items[0].id).unwrap()).unwrap();
+        }
+        for list in [List::History, List::Favorites] {
+            let recent = read_page(&db, list, "", before).unwrap();
+            assert_eq!(recent.len(), PAGE_SIZE + 1);
+            assert!(recent
+                .iter()
+                .all(|item| item.preview.starts_with("Recent entry")));
+            let matches = read_page(&db, list, "oldermatch", before).unwrap();
+            assert_eq!(matches.len(), 1);
+            assert!(!matches[0].preview.contains("OlderMatch"));
+        }
     }
 
     #[test]
