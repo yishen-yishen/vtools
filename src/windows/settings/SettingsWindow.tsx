@@ -2,7 +2,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { subscribe } from '../../services/events'
 import {
-  formatShortcut, isModifierDoubleTap, ModifierDoubleTapRecorder, recordShortcut,
+  clipboardShortcut, formatShortcut, isModifierDoubleTap, ModifierDoubleTapRecorder, recordShortcut,
 } from './record-shortcut'
 import { targetLanguages } from '../../plugins/languages'
 import { describeError, ipc, type AppStatus, type CaptureStatus, type PluginPreferences, type Settings } from '../../services/ipc'
@@ -205,7 +205,7 @@ function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue
       await save(value)
     } catch (failure) {
       await onRefresh().catch(() => undefined)
-      setError(describeError(failure))
+      setError(describeError(failure, '请输入包含 Command、Ctrl 或 Alt 的组合键。'))
     } finally {
       setSaving(false)
     }
@@ -346,6 +346,7 @@ function AppIndex({ settings, onChange }: { settings?: Settings; onChange: (sett
 function PreferencesPanel({ active, settings, onSave, onRefresh }: SettingProps & { active: boolean; settings: Settings }) {
   const [draft, setDraft] = useState(settings.plugins)
   const [key, setKey] = useState('')
+  const [keyError, setKeyError] = useState('')
   const [configured, setConfigured] = useState<boolean>()
   const [working, setWorking] = useState(false)
   const [message, setMessage] = useState('')
@@ -368,14 +369,27 @@ function PreferencesPanel({ active, settings, onSave, onRefresh }: SettingProps 
     setDraft((previous) => ({ ...previous, [name]: value }))
   }
 
-  async function action(work: () => Promise<void>) {
+  async function action(work: () => Promise<void>, onFailure?: (failure: unknown) => void) {
     if (working) return
     setWorking(true)
     setMessage('')
+    setKeyError('')
     setError('')
     try { await work() }
-    catch (failure) { setError(describeError(failure)) }
+    catch (failure) {
+      if (onFailure) onFailure(failure)
+      else setError(describeError(failure))
+    }
     finally { setWorking(false) }
+  }
+
+  function handleKeyShortcut(event: KeyboardEvent<HTMLInputElement>) {
+    const list = clipboardShortcut(event.nativeEvent, settings.pluginShortcuts, navigator.platform.startsWith('Mac'))
+    if (!list) return
+    event.preventDefault()
+    if (!event.repeat) {
+      void ipc.openSettingsClipboard(list).catch((failure) => setKeyError(describeError(failure)))
+    }
   }
 
   function save(event: FormEvent<HTMLFormElement>) {
@@ -400,7 +414,7 @@ function PreferencesPanel({ active, settings, onSave, onRefresh }: SettingProps 
             onChange={(event) => change('translationEnabled', event.target.checked)} />启用翻译命令</label>
           <div className="preference-row">
             <label>DeepL 账号<select value={draft.account} onChange={(event) => {
-              setConfigured(undefined); setKey(''); change('account', event.target.value as 'free' | 'pro')
+              setConfigured(undefined); setKey(''); setKeyError(''); change('account', event.target.value as 'free' | 'pro')
             }}><option value="free">Free</option><option value="pro">Pro</option></select></label>
             <label>默认目标语言<select value={draft.targetLanguage} onChange={(event) => change('targetLanguage', event.target.value)}>
               {targetLanguages.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
@@ -408,18 +422,22 @@ function PreferencesPanel({ active, settings, onSave, onRefresh }: SettingProps 
           </div>
           <label htmlFor="deepl-key">API 密钥</label>
           <div className="preference-row">
-            <input id="deepl-key" type="password" placeholder={configured ? '已配置' : '输入 DeepL API 密钥'}
-              autoComplete="off" maxLength={256} value={key} onChange={(event) => setKey(event.target.value)} />
+            <input id="deepl-key" type="password" onKeyDown={handleKeyShortcut} placeholder={configured ? '已配置' : '输入 DeepL API 密钥'}
+              autoComplete="off" maxLength={256} value={key} onChange={(event) => {
+                setKey(event.target.value)
+                setKeyError('')
+              }} />
             <button type="button" className="plugin-button" disabled={working || !key.trim()} onClick={() => void action(async () => {
               const result = await ipc.setCredential(draft.account, key)
               setConfigured(result.configured)
               setKey('')
               setMessage('密钥已保存。')
-            })}>保存密钥</button>
+            }, (failure) => setKeyError(describeError(failure, 'DeepL API 密钥格式有误，请检查是否复制了完整密钥。')))}>保存密钥</button>
             <button type="button" className="plugin-button" disabled={working || !configured} onClick={() => void action(async () => {
               await ipc.clearCredential(draft.account); setConfigured(false); setKey(''); setMessage('密钥已移除。')
             })}>移除密钥</button>
           </div>
+          {keyError && <p className="message error" role="alert">{keyError}</p>}
           <p className="help">点击翻译后，待翻译文本会发送给 DeepL。</p>
         </fieldset>
         <fieldset>

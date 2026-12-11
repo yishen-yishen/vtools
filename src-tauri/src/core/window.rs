@@ -85,6 +85,8 @@ struct Session {
     blur_grace: Option<Instant>,
     focus_epoch: u64,
     foreground: Option<platform::Foreground>,
+    #[cfg(target_os = "macos")]
+    from_settings: bool,
     monitor: Option<Monitor>,
     plugin_height: f64,
     search_expanded: bool,
@@ -143,6 +145,21 @@ impl Launcher {
         } else {
             Err(AppError::StaleSession)
         }
+    }
+
+    pub fn translation_foreground(
+        &self,
+        id: &str,
+    ) -> AppResult<Option<(platform::Foreground, u64)>> {
+        let state = self.0.lock().unwrap();
+        if !state.valid(id) || state.view != View::Translation {
+            return Err(AppError::StaleSession);
+        }
+        Ok(state
+            .session
+            .as_ref()
+            .and_then(|session| session.foreground.clone())
+            .map(|target| (target, state.version)))
     }
 
     pub fn set_view(&self, app: &AppHandle, session: &str, view: View) -> AppResult<()> {
@@ -242,7 +259,18 @@ impl Launcher {
             return Ok(());
         }
 
+        #[cfg(target_os = "macos")]
+        let from_settings = app
+            .get_webview_window("settings")
+            .is_some_and(|settings| platform::still_owns_focus(&settings));
         let foreground = platform::capture_foreground();
+        #[cfg(target_os = "macos")]
+        platform::remember_selection_origin(
+            foreground
+                .as_ref()
+                .filter(|_| app.state::<Shortcuts>().preferences().translation_enabled),
+            view == View::Translation,
+        );
         let monitor = select_monitor(&window);
         let mut state = self.0.lock().unwrap();
         state.sequence += 1;
@@ -257,6 +285,8 @@ impl Launcher {
             blur_grace: None,
             focus_epoch: 0,
             foreground,
+            #[cfg(target_os = "macos")]
+            from_settings,
             monitor,
             plugin_height: INITIAL_HEIGHT,
             search_expanded: false,
@@ -293,6 +323,12 @@ impl Launcher {
             self.focus_changed(app, true);
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn from_settings(&self, id: &str) -> bool {
+        let state = self.0.lock().unwrap();
+        state.valid(id) && state.session.as_ref().is_some_and(|s| s.from_settings)
     }
 
     pub fn close_for_paste(
@@ -345,6 +381,8 @@ impl Launcher {
         drop(state);
         self.emit(app);
         if hidden.is_ok() {
+            #[cfg(target_os = "macos")]
+            platform::remember_selection_origin(None, false);
             app.state::<crate::plugins::translation::Service>()
                 .cancel_all();
         }
@@ -539,6 +577,8 @@ mod tests {
                 id: "2".into(),
                 opened_at: Instant::now(),
                 foreground: None,
+                #[cfg(target_os = "macos")]
+                from_settings: false,
                 had_focus: false,
                 blur_grace: None,
                 focus_epoch: 0,

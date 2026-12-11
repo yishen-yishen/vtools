@@ -15,7 +15,11 @@ export function TranslationView({ sessionId, sequence: epoch }: { sessionId: str
 
   useEffect(() => {
     let live = true
+    const initial = epoch.current
     input.current?.focus()
+    void ipc.translationSelection(sessionId).then((selection) => {
+      if (live && epoch.current === initial && selection) setText(selection)
+    }).catch(() => undefined)
     void ipc.translationConfigured(sessionId).then((config) => {
       if (live) { setConfigured(config.configured); setTarget(config.targetLanguage) }
     }).catch((failure) => { if (live) setError(describeError(failure)) })

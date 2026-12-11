@@ -63,6 +63,21 @@ pub(crate) async fn settings_get(caller: WebviewWindow) -> Result<Settings, Publ
 }
 
 #[tauri::command]
+pub(crate) async fn settings_open_clipboard(
+    caller: WebviewWindow,
+    list: crate::plugins::clipboard::List,
+) -> Result<(), PublicError> {
+    check_window(&caller, "settings")?;
+    Ok(on_main(caller.app_handle().clone(), move |app| {
+        if !caller.is_focused().unwrap_or(false) {
+            return Ok(());
+        }
+        app.state::<Launcher>().open_plugin(app, list.view())
+    })
+    .await?)
+}
+
+#[tauri::command]
 pub(crate) async fn shortcut_recording(
     caller: WebviewWindow,
     recording: bool,
@@ -306,6 +321,16 @@ pub(crate) async fn translation_configured(
     })
 }
 
+fn valid_deepl_key(secret: &str) -> bool {
+    // DeepL Free keys include the suffix in the Authorization header.
+    let token = secret.strip_suffix(":fx").unwrap_or(secret);
+    secret.len() <= 256
+        && token.len() >= 4
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 #[tauri::command]
 pub(crate) async fn translation_set_credential(
     caller: WebviewWindow,
@@ -314,11 +339,7 @@ pub(crate) async fn translation_set_credential(
 ) -> Result<Configured, PublicError> {
     check_window(&caller, "settings")?;
     let secret = secret.trim();
-    if !(4..=256).contains(&secret.len())
-        || !secret
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-    {
+    if !valid_deepl_key(secret) {
         return Err(AppError::InvalidInput.into());
     }
     credentials::write(
@@ -346,6 +367,43 @@ pub(crate) async fn translation_clear_credential(
         configured: false,
         target_language: caller.state::<Shortcuts>().preferences().target_language,
     })
+}
+
+#[tauri::command]
+pub(crate) async fn translation_read_selection(
+    caller: WebviewWindow,
+    session_id: String,
+) -> Result<Option<String>, PublicError> {
+    check_window(&caller, "launcher")?;
+    let app = caller.app_handle().clone();
+    plugins::require(&app, &session_id, View::Translation)?;
+    let launcher = app.state::<Launcher>();
+    let Some((target, version)) = launcher.translation_foreground(&session_id)? else {
+        return Ok(None);
+    };
+    #[cfg(target_os = "macos")]
+    let text = on_main(app.clone(), move |app| {
+        let launcher = app.state::<Launcher>();
+        if launcher.version() != version {
+            return Err(AppError::StaleSession);
+        }
+        Ok(crate::platform::selected_text(
+            &target,
+            translation::MAX_TEXT,
+        ))
+    })
+    .await?;
+    #[cfg(target_os = "windows")]
+    let text = tauri::async_runtime::spawn_blocking(move || {
+        crate::platform::selected_text(&target, translation::MAX_TEXT)
+    })
+    .await
+    .map_err(|_| AppError::Unavailable)?;
+    plugins::require(&app, &session_id, View::Translation)?;
+    if launcher.version() != version {
+        return Err(AppError::StaleSession.into());
+    }
+    Ok(text.filter(|text| text.len() <= translation::MAX_TEXT && !text.trim().is_empty()))
 }
 
 #[tauri::command]
@@ -546,6 +604,15 @@ pub(crate) async fn apps_remove_folder(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn deepl_keys_allow_the_free_suffix_only_at_the_end() {
+        assert!(super::valid_deepl_key("example-key:fx"));
+        assert!(super::valid_deepl_key("example-key"));
+        assert!(!super::valid_deepl_key(":fx"));
+        assert!(!super::valid_deepl_key("example:fx:fx"));
+        assert!(!super::valid_deepl_key("example\nkey"));
+    }
+
 
     #[test]
     fn capabilities_scope_sensitive_commands_to_their_intended_window() {
@@ -564,6 +631,7 @@ mod tests {
         for command in [
             "allow-result-execute",
             "allow-translation-submit",
+            "allow-translation-read-selection",
             "allow-clipboard-get",
             "allow-clipboard-add-favorite",
         ] {

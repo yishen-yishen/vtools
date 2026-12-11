@@ -43,7 +43,7 @@ pub(crate) enum List {
 }
 
 impl List {
-    fn view(self) -> View {
+    pub(crate) fn view(self) -> View {
         match self {
             Self::History => View::Clipboard,
             Self::Favorites => View::ClipboardFavorites,
@@ -336,6 +336,25 @@ impl History {
             if !paste {
                 launcher.hide(app, Some(&session), true)?;
                 return Ok(Ok(None));
+            }
+            #[cfg(target_os = "macos")]
+            if launcher.from_settings(&session) {
+                let settings = app
+                    .get_webview_window("settings")
+                    .ok_or(AppError::Unavailable)?;
+                let window = app
+                    .get_webview_window("launcher")
+                    .ok_or(AppError::Unavailable)?;
+                if !platform::still_owns_focus(&window) {
+                    return Ok(Err(PasteOutcome::Copied));
+                }
+                launcher.hide(app, Some(&session), false)?;
+                platform::focus(&settings)?;
+                return Ok(Err(if platform::paste_in_settings(&settings, sequence) {
+                    PasteOutcome::Pasted
+                } else {
+                    PasteOutcome::Copied
+                }));
             }
             if !platform::request_paste_access() {
                 return Ok(Err(PasteOutcome::PermissionRequired));

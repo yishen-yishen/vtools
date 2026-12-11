@@ -303,7 +303,7 @@ button:focus-visible, .settings input:focus-visible, .settings select:focus-visi
 .result-time { color: var(--muted); font-size: 12px; white-space: nowrap; margin-left: auto; }
 .preference-form fieldset { margin: 12px 0; border-top: 1px solid var(--border); padding-top: 7px; }
 .preference-form legend { padding: 0 5px; }
-.preference-form .check-row { display: flex; gap: 9px; align-items: center; margin-bottom: 10px; }
+.preference-form .check-row { display: flex; width: fit-content; gap: 9px; align-items: center; margin-bottom: 10px; }
 .preference-form .preference-row { margin: 7px 0; flex-wrap: wrap; }
 .preference-form .preference-row input:not([type='checkbox']) { flex: 1 1 150px; min-width: 0; }
 .preference-form textarea { margin-top: 5px; resize: vertical; }

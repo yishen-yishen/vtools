@@ -9,7 +9,7 @@ use crate::{
     platform::{clipboard, credentials},
 };
 
-const MAX_TEXT: usize = 8 * 1024;
+pub(crate) const MAX_TEXT: usize = 8 * 1024;
 const MAX_RESPONSE: usize = 96 * 1024;
 
 const LANGUAGES: &[&str] = &[

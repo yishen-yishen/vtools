@@ -102,7 +102,7 @@ export interface AppStatus {
 }
 
 const messages: Record<ErrorCode, string> = {
-  INVALID_INPUT: '请输入包含 Command、Ctrl 或 Alt 的组合键。',
+  INVALID_INPUT: '输入内容无效，请检查后重试。',
   STALE_SESSION: '这次启动器会话已结束。',
   STALE_REVISION: '设置已更新，请重试。',
   UNAUTHORIZED: '当前窗口无法执行此操作。',
@@ -123,10 +123,10 @@ const messages: Record<ErrorCode, string> = {
 
 }
 
-export function describeError(error: unknown): string {
+export function describeError(error: unknown, invalidInput = messages.INVALID_INPUT): string {
   if (typeof error === 'object' && error !== null && 'code' in error
       && typeof error.code === 'string' && Object.hasOwn(messages, error.code)) {
-    return messages[error.code as ErrorCode]
+    return error.code === 'INVALID_INPUT' ? invalidInput : messages[error.code as ErrorCode]
   }
   return messages.INTERNAL
 }
@@ -150,6 +150,7 @@ export const ipc = {
   settings: () => invoke<Settings>('settings_get'),
   updateShortcut: (expectedRevision: number, shortcut: string) =>
     invoke<Settings>('settings_update', { expectedRevision, patch: { shortcut } }),
+  openSettingsClipboard: (list: ClipboardList) => invoke<void>('settings_open_clipboard', { list }),
   recordHotkey: (recording: boolean) => invoke<void>('shortcut_recording', { recording }),
   updatePluginShortcut: (expectedRevision: number, id: string, shortcut: string | null) =>
     invoke<Settings>('settings_update', { expectedRevision, patch: { pluginShortcut: { id, shortcut } } }),
@@ -164,6 +165,7 @@ export const ipc = {
   clearCredential: (account: Account) =>
     invoke<{ configured: boolean }>('translation_clear_credential', { account }),
   translationClipboard: (sessionId: string) => invoke<string>('translation_read_clipboard', { sessionId }),
+  translationSelection: (sessionId: string) => invoke<string | null>('translation_read_selection', { sessionId }),
   translate: (sessionId: string, requestId: number, text: string, sourceLang: string | undefined, targetLang: string) =>
     invoke<Translation>('translation_submit', { request: { sessionId, requestId, text, sourceLang, targetLang } }),
   cancelTranslation: (sessionId: string, requestId: number) =>

@@ -59,6 +59,39 @@ pub(crate) fn restore_foreground(target: Foreground) {
     }
 }
 
+pub(crate) fn selected_text(target: &Foreground, limit: usize) -> Option<String> {
+    objc2::rc::autoreleasepool(|_| {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(target.pid)?;
+        if app.isTerminated()
+            || app.launchDate()?.timeIntervalSinceReferenceDate() != target.launched_at
+        {
+            return None;
+        }
+        accessibility::selected_text(target.pid, limit)
+    })
+}
+
+pub(crate) fn remember_selection_origin(target: Option<&Foreground>, preload: bool) {
+    accessibility::remember_selection_origin(
+        target.map(|target| target.pid),
+        preload.then_some(crate::plugins::translation::MAX_TEXT),
+    );
+}
+
+pub(crate) fn paste_in_settings(window: &WebviewWindow, sequence: u64) -> bool {
+    let Some(main) = MainThreadMarker::new() else {
+        return false;
+    };
+    if !still_owns_focus(window) || super::clipboard::sequence() != sequence {
+        return false;
+    }
+    // SAFETY: paste: is the standard AppKit action. A nil target resolves
+    // through the key window's responder chain, with no synthetic keystrokes.
+    unsafe {
+        NSApplication::sharedApplication(main).sendAction_to_from(objc2::sel!(paste:), None, None)
+    }
+}
+
 pub(crate) fn request_paste_access() -> bool {
     let post_event = CGPreflightPostEventAccess();
     let accessibility = accessibility::trusted();

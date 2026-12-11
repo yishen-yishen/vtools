@@ -16,6 +16,7 @@
     "allow-translation-configured",
     "allow-launcher-back",
     "allow-translation-read-clipboard",
+    "allow-translation-read-selection",
     "allow-translation-submit",
     "allow-translation-cancel",
     "allow-translation-copy",

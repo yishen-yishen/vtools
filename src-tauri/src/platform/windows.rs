@@ -61,6 +61,73 @@ pub(crate) fn restore_foreground(target: Foreground) {
     }
 }
 
+pub(crate) fn selected_text(target: &Foreground, limit: usize) -> Option<String> {
+    use windows::Win32::{
+        System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+            COINIT_MULTITHREADED,
+        },
+        UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
+        },
+    };
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // Paired with CoInitializeEx on this worker thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    // Both the HWND and the accessibility object must belong to the original process.
+    unsafe {
+        let hwnd = HWND(target.focused_control.unwrap_or(target.hwnd) as *mut _);
+        let mut pid = 0;
+        if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 || pid != target.pid {
+            return None;
+        }
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
+        let _apartment = Apartment;
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let element = automation.ElementFromHandle(hwnd).ok()?;
+        if element.CurrentProcessId().ok()? as u32 != target.pid
+            || element.CurrentIsPassword().ok()?.as_bool()
+        {
+            return None;
+        }
+        let pattern: IUIAutomationTextPattern =
+            element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+        let ranges = pattern.GetSelection().ok()?;
+        let count = ranges.Length().ok()?;
+        if !(1..=32).contains(&count) {
+            return None;
+        }
+        let mut selection = String::new();
+        for index in 0..count {
+            let remaining = limit.checked_sub(selection.len())?;
+            let text = ranges
+                .GetElement(index)
+                .ok()?
+                .GetText((remaining + 1) as i32)
+                .ok()?;
+            if text.is_empty() {
+                continue;
+            }
+            let text = text.to_string();
+            if !selection.is_empty() {
+                selection.push('\n');
+            }
+            selection.push_str(&text);
+            if selection.len() > limit {
+                return None;
+            }
+        }
+        Some(selection)
+    }
+}
+
 pub(crate) fn request_paste_access() -> bool {
     true
 }

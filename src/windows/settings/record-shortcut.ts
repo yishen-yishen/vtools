@@ -10,7 +10,11 @@ const supported = new Set([
 ])
 
 export function recordShortcut(event: ShortcutKey, metaLabel: 'Command' | 'Super' = 'Super'): string | null {
-  if (event.repeat || event.isComposing || event.getModifierState('AltGraph')) return null
+  return event.repeat ? null : shortcutChord(event, metaLabel)
+}
+
+function shortcutChord(event: ShortcutKey, metaLabel: 'Command' | 'Super') {
+  if (event.isComposing || (metaLabel !== 'Command' && event.getModifierState('AltGraph'))) return null
   if (!event.ctrlKey && !event.altKey && !event.metaKey) return null
   const { code } = event
   const key = /^Key[A-Z]$/.test(code) ? code.slice(3)
@@ -25,6 +29,17 @@ export function recordShortcut(event: ShortcutKey, metaLabel: 'Command' | 'Super
     event.shiftKey && 'Shift',
   ].filter(Boolean)
   return [...modifiers, key].join('+')
+}
+
+// A secure input can receive the keystroke instead of the system hotkey.
+export function clipboardShortcut(event: ShortcutKey, bindings: readonly {
+  id: string; enabled: boolean; shortcut: string | null
+}[], mac: boolean) {
+  const chord = shortcutChord(event, mac ? 'Command' : 'Super')
+  if (!chord) return
+  const id = bindings.find(binding => binding.enabled && binding.shortcut === chord)?.id
+  if (id === 'clipboard.history') return 'history'
+  if (id === 'clipboard.favorites') return 'favorites'
 }
 
 const tapInterval = 450

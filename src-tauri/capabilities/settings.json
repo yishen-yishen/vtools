@@ -8,6 +8,7 @@
     "core:event:allow-unlisten",
     "core:window:allow-close",
     "allow-settings-get",
+    "allow-settings-open-clipboard",
     "allow-settings-update",
     "allow-shortcut-recording",
     "allow-apps-status",
