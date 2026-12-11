@@ -18,6 +18,10 @@ describe('launcher keyboard', () => {
   it('handles unmodified navigation and settings without consuming Tab', () => {
     expect(launcherAction(event('ArrowDown'), false)).toBe('next')
     expect(launcherAction(event('Escape'), false)).toBe('hide')
+    expect(launcherAction(event('Unidentified', { code: 'Escape' }), false)).toBe('hide')
+    expect(launcherAction(event('Unidentified', { keyCode: 27 }), false)).toBe('hide')
+    expect(launcherAction(event('F1'), false)).toBeUndefined()
+    expect(launcherAction(event('F3'), false)).toBeUndefined()
     expect(launcherAction(event(',', { metaKey: true }), false)).toBe('settings')
     expect(launcherAction(event(',', { ctrlKey: true }), false)).toBe('settings')
     expect(launcherAction(event('Tab'), false)).toBeUndefined()

@@ -170,7 +170,9 @@ function Session({ id, glass, activeView }: { id: string; glass: boolean; active
   useEffect(() => subscribe<number>('settings://changed', () =>
     setRevision((old) => old + 1)), [])
 
-  useEscape(activeView, () => { void execute(() => ipc.hide(id)) })
+  useEscape(activeView, () => {
+    void ipc.hide(id).catch((failure) => setError(describeError(failure)))
+  })
 
   async function execute(operation: () => Promise<unknown>) {
     if (acting.current) return
@@ -233,6 +235,7 @@ function Session({ id, glass, activeView }: { id: string; glass: boolean; active
               setResults([])
             }
           }}
+          onBlur={() => { composing.current = false }}
           onCompositionStart={() => { composing.current = true }}
           onCompositionEnd={() => { composing.current = false }}
           maxLength={140}

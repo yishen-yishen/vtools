@@ -805,7 +805,9 @@ mod tests {
 
     #[test]
     fn rejects_bare_keys_and_allows_default() {
-        assert_eq!(parse("Space"), Err(AppError::InvalidInput));
+        for key in ["Space", "Escape", "F1", "F3"] {
+            assert_eq!(parse(key), Err(AppError::InvalidInput));
+        }
         assert!(parse(DEFAULT_SHORTCUT).is_ok());
     }
 }

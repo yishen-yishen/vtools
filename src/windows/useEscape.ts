@@ -1,9 +1,9 @@
-import { useEffect, useEffectEvent } from 'react'
+import { useLayoutEffect, useEffectEvent } from 'react'
 import { launcherAction } from './launcher/keyboard'
 
 export function useEscape(enabled: boolean, dismiss: () => void) {
   const onDismiss = useEffectEvent(dismiss)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!enabled) return
     let composingTarget: EventTarget | null = null
     const startComposition = (event: CompositionEvent) => { composingTarget = event.target }
@@ -15,11 +15,13 @@ export function useEscape(enabled: boolean, dismiss: () => void) {
     }
     window.addEventListener('compositionstart', startComposition, true)
     window.addEventListener('compositionend', endComposition, true)
-    window.addEventListener('keydown', keydown)
+    window.addEventListener('blur', endComposition, true)
+    window.addEventListener('keydown', keydown, true)
     return () => {
       window.removeEventListener('compositionstart', startComposition, true)
       window.removeEventListener('compositionend', endComposition, true)
-      window.removeEventListener('keydown', keydown)
+      window.removeEventListener('blur', endComposition, true)
+      window.removeEventListener('keydown', keydown, true)
     }
   }, [enabled])
 }

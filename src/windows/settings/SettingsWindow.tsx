@@ -23,6 +23,10 @@ export function SettingsWindow() {
   const content = useRef<HTMLElement>(null)
 
   useEscape(true, () => {
+    if (cancelRecording) {
+      cancelRecording()
+      return
+    }
     void getCurrentWindow().close().catch((failure) => setError(describeError(failure)))
   })
 
@@ -160,6 +164,7 @@ function PluginShortcuts({ settings, onSave, onRefresh }: SettingProps & { setti
 }
 
 let recordingRequest = Promise.resolve()
+let cancelRecording: (() => void) | undefined
 
 function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue, save, onRefresh }: {
   id?: string | null
@@ -181,6 +186,7 @@ function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue
   const record = useCallback((enabled: boolean) => {
     if (recordingRef.current === enabled) return
     recordingRef.current = enabled
+    cancelRecording = enabled ? () => record(false) : undefined
     modifierTaps.current.reset()
     setRecording(enabled)
     recordingRequest = recordingRequest.then(() => ipc.recordHotkey(enabled)).catch(() => undefined)
@@ -194,7 +200,10 @@ function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue
   useEffect(() => {
     const cancel = () => record(false)
     window.addEventListener('blur', cancel)
-    return () => window.removeEventListener('blur', cancel)
+    return () => {
+      window.removeEventListener('blur', cancel)
+      cancel()
+    }
   }, [record])
 
   async function commit(value: string | null) {
@@ -218,13 +227,9 @@ function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue
       record(false)
       return
     }
-    event.preventDefault()
-    if (plain && event.key === 'Escape') {
-      record(false)
-      return
-    }
     if (mac) modifierTaps.current.keyDown(event.nativeEvent)
     const value = recordShortcut(event.nativeEvent, mac ? 'Command' : 'Super')
+    if (value || event.code === 'Space' || event.code === 'Enter') event.preventDefault()
     if (value) {
       record(false)
       void commit(value)
@@ -346,6 +351,7 @@ function AppIndex({ settings, onChange }: { settings?: Settings; onChange: (sett
 function PreferencesPanel({ active, settings, onSave, onRefresh }: SettingProps & { active: boolean; settings: Settings }) {
   const [draft, setDraft] = useState(settings.plugins)
   const [key, setKey] = useState('')
+  const keyInput = useRef<HTMLInputElement>(null)
   const [keyError, setKeyError] = useState('')
   const [configured, setConfigured] = useState<boolean>()
   const [working, setWorking] = useState(false)
@@ -422,19 +428,24 @@ function PreferencesPanel({ active, settings, onSave, onRefresh }: SettingProps 
           </div>
           <label htmlFor="deepl-key">API 密钥</label>
           <div className="preference-row">
-            <input id="deepl-key" type="password" onKeyDown={handleKeyShortcut} placeholder={configured ? '已配置' : '输入 DeepL API 密钥'}
+            <input ref={keyInput} id="deepl-key" type="password" onKeyDown={handleKeyShortcut} placeholder={configured ? '已配置' : '输入 DeepL API 密钥'}
               autoComplete="off" maxLength={256} value={key} onChange={(event) => {
                 setKey(event.target.value)
                 setKeyError('')
               }} />
             <button type="button" className="plugin-button" disabled={working || !key.trim()} onClick={() => void action(async () => {
               const result = await ipc.setCredential(draft.account, key)
+              keyInput.current?.blur()
               setConfigured(result.configured)
               setKey('')
               setMessage('密钥已保存。')
             }, (failure) => setKeyError(describeError(failure, 'DeepL API 密钥格式有误，请检查是否复制了完整密钥。')))}>保存密钥</button>
             <button type="button" className="plugin-button" disabled={working || !configured} onClick={() => void action(async () => {
-              await ipc.clearCredential(draft.account); setConfigured(false); setKey(''); setMessage('密钥已移除。')
+              await ipc.clearCredential(draft.account)
+              keyInput.current?.blur()
+              setConfigured(false)
+              setKey('')
+              setMessage('密钥已移除。')
             })}>移除密钥</button>
           </div>
           {keyError && <p className="message error" role="alert">{keyError}</p>}

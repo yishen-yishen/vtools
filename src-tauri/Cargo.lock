@@ -4698,6 +4698,7 @@ dependencies = [
  "arboard",
  "base64 0.23.1",
  "block2",
+ "dispatch2",
  "image",
  "notify",
  "nucleo-matcher",

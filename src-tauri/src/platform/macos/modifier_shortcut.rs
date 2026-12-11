@@ -131,7 +131,7 @@ pub(crate) fn start_modifier_monitor(app: &AppHandle, prompt: bool) -> AppResult
     let port = unsafe {
         CGEvent::tap_create(
             CGEventTapLocation::SessionEventTap,
-            CGEventTapPlacement::HeadInsertEventTap,
+            CGEventTapPlacement::TailAppendEventTap,
             CGEventTapOptions::ListenOnly,
             mask,
             Some(event_received),
@@ -162,7 +162,7 @@ pub(crate) fn stop_modifier_monitor() {
 pub(crate) fn reset_modifier_monitor() {
     MONITOR.with(|monitor| {
         if let Some(monitor) = monitor.borrow_mut().as_mut() {
-            monitor.taps.cancel();
+            monitor.taps = Taps::default();
         }
     });
 }
@@ -177,7 +177,7 @@ unsafe extern "C-unwind" fn event_received(
         let mut monitor = monitor.borrow_mut();
         let monitor = monitor.as_mut()?;
         match event_type {
-            CGEventType::TapDisabledByTimeout => {
+            CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
                 monitor.taps = Taps::default();
                 CGEvent::tap_enable(&monitor.port, true);
                 None
@@ -199,10 +199,11 @@ unsafe extern "C-unwind" fn event_received(
     });
     if let Some((app, modifier)) = completed {
         if let Some(view) = app.state::<Shortcuts>().double_tap_target(modifier) {
-            let handle = app.clone();
-            let _ = app.run_on_main_thread(move || {
-                if handle.state::<Shortcuts>().double_tap_target(modifier) == Some(view) {
-                    dispatch_shortcut(&handle, view);
+            // Tauri runs main-thread tasks inline here. Return the event before
+            // opening a window or asking the foreground app for its selection.
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                if app.state::<Shortcuts>().double_tap_target(modifier) == Some(view) {
+                    dispatch_shortcut(&app, view);
                 }
             });
         }

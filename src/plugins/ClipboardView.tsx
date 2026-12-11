@@ -136,6 +136,7 @@ export function ClipboardView({ sessionId, sequence: request, list }: {
       <input id="clipboard-filter" ref={input} type="search" placeholder={searchLabel}
         role="combobox" aria-expanded={items.length > 0} aria-controls="clipboard-items"
         aria-activedescendant={active ? `clip-${active.id}` : undefined}
+        onBlur={() => { composition.current = false }}
         onCompositionStart={() => { composition.current = true }} onCompositionEnd={() => { composition.current = false }}
         value={query} maxLength={100} onChange={(event) => {
           pagination.current = null
