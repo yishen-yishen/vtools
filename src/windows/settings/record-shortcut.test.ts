@@ -15,7 +15,19 @@ it('records modifiers and the physical key using the native parser syntax', () =
   expect(press('Digit1', { key: '!', altKey: true, shiftKey: true })).toBe('Alt+Shift+1')
 })
 
-it('ignores modifier-only, unmodified, repeating and IME input', () => {
+it('records standalone function keys without allowing other bare keys', () => {
+  expect(press('F2', {}, 'Command')).toBe('F2')
+  expect(press('F1')).toBe('F1')
+  expect(press('F24')).toBe('F24')
+  expect(press('F25')).toBeNull()
+  expect(press('F2', { repeat: true })).toBeNull()
+  expect(press('F2', { shiftKey: true })).toBeNull()
+  expect(press('F2', { ctrlKey: true })).toBe('Ctrl+F2')
+  expect(press('KeyK')).toBeNull()
+  expect(press('Space')).toBeNull()
+})
+
+it('ignores modifier-only, repeating and IME input', () => {
   expect(press('ControlLeft', { ctrlKey: true })).toBeNull()
   expect(press('KeyK', { shiftKey: true })).toBeNull()
   expect(press('KeyK', { ctrlKey: true, repeat: true })).toBeNull()

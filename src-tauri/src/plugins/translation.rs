@@ -5,7 +5,10 @@ use tokio::sync::watch;
 
 use super::{require, Account};
 use crate::{
-    core::{window::View, AppError, AppResult},
+    core::{
+        window::{Launcher, View},
+        AppError, AppResult,
+    },
     platform::{clipboard, credentials},
 };
 
@@ -20,6 +23,17 @@ const LANGUAGES: &[&str] = &[
 pub(crate) fn valid_target(value: &str) -> bool {
     (LANGUAGES.contains(&value) && !["EN", "PT", "ZH"].contains(&value))
         || ["EN-US", "EN-GB", "PT-BR", "PT-PT", "ZH-HANS", "ZH-HANT"].contains(&value)
+}
+
+pub(crate) fn current_view(app: &AppHandle, session: &str) -> AppResult<View> {
+    let launcher = app.state::<Launcher>();
+    let view = if launcher.require_view(session, View::Translation).is_ok() {
+        View::Translation
+    } else {
+        View::ScreenshotTranslation
+    };
+    require(app, session, view)?;
+    Ok(view)
 }
 
 #[derive(Deserialize)]
@@ -97,7 +111,13 @@ impl Service {
     }
 
     pub async fn submit(app: AppHandle, request: Request) -> AppResult<Translation> {
-        let preferences = require(&app, &request.session_id, View::Translation)?;
+        let view = current_view(&app, &request.session_id)?;
+        let preferences = require(&app, &request.session_id, view)?;
+        // Apply the translation limit only after filtering for the selected target.
+        #[cfg(target_os = "macos")]
+        if view == View::ScreenshotTranslation && request.text.len() > MAX_TEXT {
+            return Err(AppError::ScreenshotTextTooLong);
+        }
         validate(&request)?;
         let service = app.state::<Self>();
         let client = service.client.as_ref().ok_or(AppError::Unavailable)?;
@@ -120,14 +140,38 @@ impl Service {
             let key = credentials::read(app.clone(), preferences.account)
                 .await?
                 .ok_or(AppError::AuthFailed)?;
-            translate(client, preferences.account, &key, &request).await
+            let lines: Vec<_> = if view == View::ScreenshotTranslation {
+                request
+                    .text
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .collect()
+            } else {
+                vec![request.text.as_str()]
+            };
+            let mut translations = Vec::new();
+            for batch in lines.chunks(50) {
+                translations
+                    .extend(translate(client, preferences.account, &key, &request, batch).await?);
+            }
+            let first = translations.first().ok_or(AppError::Unavailable)?;
+            let detected_source_language = first.detected_source_language.clone();
+            let text = translations
+                .into_iter()
+                .map(|entry| entry.text)
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(Output {
+                text,
+                detected_source_language,
+            })
         };
         let outcome = tokio::select! {
             biased;
             _ = cancelled.changed() => return Err(AppError::Cancelled),
             result = operation => result,
         };
-        require(&app, &request.session_id, View::Translation)?;
+        require(&app, &request.session_id, view)?;
         let mut task = service.task.lock().unwrap();
         if task.session != request.session_id
             || task.sequence != request.request_id
@@ -148,7 +192,7 @@ impl Service {
     }
 
     pub async fn copy(app: AppHandle, session: String, request: u64) -> AppResult<()> {
-        require(&app, &session, View::Translation)?;
+        current_view(&app, &session)?;
         let service = app.state::<Self>();
         let text = {
             let mut task = service.task.lock().unwrap();
@@ -210,16 +254,17 @@ async fn translate(
     account: Account,
     key: &str,
     request: &Request,
-) -> AppResult<Output> {
+    lines: &[&str],
+) -> AppResult<Vec<Output>> {
     #[derive(Serialize)]
     struct Input<'a> {
-        text: [&'a str; 1],
+        text: &'a [&'a str],
         #[serde(skip_serializing_if = "Option::is_none")]
         source_lang: Option<&'a str>,
         target_lang: &'a str,
     }
     let input = Input {
-        text: [&request.text],
+        text: lines,
         source_lang: request.source_lang.as_deref(),
         target_lang: &request.target_lang,
     };
@@ -248,11 +293,10 @@ async fn translate(
         bytes.extend_from_slice(&chunk);
     }
     let payload: Payload = serde_json::from_slice(&bytes).map_err(|_| AppError::Unavailable)?;
-    payload
-        .translations
-        .into_iter()
-        .next()
-        .ok_or(AppError::Unavailable)
+    if payload.translations.len() != lines.len() {
+        return Err(AppError::Unavailable);
+    }
+    Ok(payload.translations)
 }
 
 fn map_status(status: u16) -> AppResult<()> {

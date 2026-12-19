@@ -1,10 +1,10 @@
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
 
 export interface LauncherSnapshot {
   sessionId: string | null
   state: 'hidden' | 'showing' | 'visible' | 'hiding'
   stateVersion: number
-  view: 'search' | 'translation' | 'clipboard' | 'clipboardFavorites'
+  view: 'search' | 'translation' | 'screenshotTranslation' | 'clipboard' | 'clipboardFavorites'
   theme: 'system'
   configRevision: number
   glass: boolean
@@ -13,6 +13,7 @@ export interface LauncherSnapshot {
 type ErrorCode = 'INVALID_INPUT' | 'STALE_SESSION' | 'STALE_REVISION' | 'UNAUTHORIZED'
   | 'HOTKEY_CONFLICT' | 'HOTKEY_INPUT_MONITORING' | 'STORAGE_ERROR' | 'UNAVAILABLE' | 'INTERNAL' | 'NOT_FOUND'
   | 'TIMEOUT' | 'NETWORK' | 'AUTH_FAILED' | 'RATE_LIMITED' | 'QUOTA_EXCEEDED' | 'CANCELLED' | 'CLIPBOARD_BUSY' | 'PERMISSION_DENIED'
+  | 'SCREEN_CAPTURE_PERMISSION' | 'SCREENSHOT_TEXT_TOO_LONG'
 
 export interface Settings {
   revision: number
@@ -70,6 +71,10 @@ interface ClipboardPage {
 export type ClipboardDetail = { kind: 'text' | 'image'; value: string }
   | { kind: 'files'; value: { name: string; kind: 'image' | 'audio' | 'video' | null }[] }
 
+export type OcrLine = { text: string; language: string | null }
+type ScreenshotCapture = { status: 'cancelled' | 'noText' }
+  | { status: 'recognized'; lines: OcrLine[] }
+
 export interface Translation {
   sessionId: string
   requestId: number
@@ -106,6 +111,8 @@ const messages: Record<ErrorCode, string> = {
   STALE_SESSION: '这次启动器会话已结束。',
   STALE_REVISION: '设置已更新，请重试。',
   UNAUTHORIZED: '当前窗口无法执行此操作。',
+  SCREEN_CAPTURE_PERMISSION: '请在 macOS「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许 VTools 录制屏幕，再重新框选。',
+  SCREENSHOT_TEXT_TOO_LONG: '框选范围内的待翻译文本超过 8 KiB，请缩小范围后重试。',
   HOTKEY_CONFLICT: '无法注册此快捷键，请更换组合键。',
   HOTKEY_INPUT_MONITORING: '双击修饰键需要「输入监控」权限。请在 macOS「隐私与安全性 → 输入监控」中允许 VTools，重启应用后再试。',
   STORAGE_ERROR: '无法读取或保存设置。',
@@ -164,6 +171,8 @@ export const ipc = {
     invoke<{ configured: boolean }>('translation_set_credential', { account, secret }),
   clearCredential: (account: Account) =>
     invoke<{ configured: boolean }>('translation_clear_credential', { account }),
+  captureTranslation: (sessionId: string, onRecognizing: () => void) =>
+    invoke<ScreenshotCapture>('translation_capture', { sessionId, onRecognizing: new Channel<null>(onRecognizing) }),
   translationClipboard: (sessionId: string) => invoke<string>('translation_read_clipboard', { sessionId }),
   translationSelection: (sessionId: string) => invoke<string | null>('translation_read_selection', { sessionId }),
   translate: (sessionId: string, requestId: number, text: string, sourceLang: string | undefined, targetLang: string) =>

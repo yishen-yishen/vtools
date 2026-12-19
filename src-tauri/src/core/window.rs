@@ -35,6 +35,7 @@ pub(crate) enum View {
     #[default]
     Search,
     Translation,
+    ScreenshotTranslation,
     Clipboard,
     ClipboardFavorites,
     Shutdown,
@@ -90,6 +91,7 @@ struct Session {
     monitor: Option<Monitor>,
     plugin_height: f64,
     search_expanded: bool,
+    selecting_screenshot: bool,
     placement: Option<Placement>,
 }
 
@@ -171,7 +173,7 @@ impl Launcher {
         state.view = view;
         state.version += 1;
         drop(state);
-        if old == View::Translation && view != old {
+        if matches!(old, View::Translation | View::ScreenshotTranslation) && view != old {
             app.state::<crate::plugins::translation::Service>()
                 .cancel_all();
         }
@@ -182,6 +184,46 @@ impl Launcher {
         };
         self.emit(app);
         positioned
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn begin_screenshot(&self, app: &AppHandle, id: &str) -> AppResult<()> {
+        let window = launcher_window(app)?;
+        {
+            let mut state = self.0.lock().unwrap();
+            if !state.valid(id) || state.view != View::ScreenshotTranslation {
+                return Err(AppError::StaleSession);
+            }
+            let session = state.session.as_mut().ok_or(AppError::StaleSession)?;
+            if session.selecting_screenshot {
+                return Err(AppError::Unavailable);
+            }
+            session.selecting_screenshot = true;
+            session.focus_epoch += 1;
+        }
+        if window.hide().is_err() {
+            self.finish_screenshot(app, id)?;
+            return Err(AppError::Unavailable);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn finish_screenshot(&self, app: &AppHandle, id: &str) -> AppResult<()> {
+        let mut state = self.0.lock().unwrap();
+        if !state.valid(id) {
+            return Err(AppError::StaleSession);
+        }
+        let view = state.view;
+        let session = state.session.as_mut().ok_or(AppError::StaleSession)?;
+        session.selecting_screenshot = false;
+        session.focus_epoch += 1;
+        drop(state);
+        platform::focus(&launcher_window(app)?)?;
+        if view != View::ScreenshotTranslation {
+            return Err(AppError::StaleSession);
+        }
+        Ok(())
     }
 
     pub fn suppress_blur(&self, session: &str) -> AppResult<()> {
@@ -290,6 +332,7 @@ impl Launcher {
             monitor,
             plugin_height: INITIAL_HEIGHT,
             search_expanded: false,
+            selecting_screenshot: false,
             placement: None,
         });
         drop(state);
@@ -405,7 +448,7 @@ impl Launcher {
             session.had_focus = true;
             return;
         }
-        if !session.had_focus {
+        if session.selecting_screenshot || !session.had_focus {
             return;
         }
         let remaining_grace = FOCUS_GRACE.saturating_sub(session.opened_at.elapsed());
@@ -585,6 +628,7 @@ mod tests {
                 monitor: None,
                 plugin_height: INITIAL_HEIGHT,
                 search_expanded: false,
+                selecting_screenshot: false,
                 placement: None,
             }),
             ..Default::default()

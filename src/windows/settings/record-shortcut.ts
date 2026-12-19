@@ -15,11 +15,12 @@ export function recordShortcut(event: ShortcutKey, metaLabel: 'Command' | 'Super
 
 function shortcutChord(event: ShortcutKey, metaLabel: 'Command' | 'Super') {
   if (event.isComposing || (metaLabel !== 'Command' && event.getModifierState('AltGraph'))) return null
-  if (!event.ctrlKey && !event.altKey && !event.metaKey) return null
   const { code } = event
+  const functionKey = /^F(?:[1-9]|1[0-9]|2[0-4])$/.test(code)
+  if (!event.ctrlKey && !event.altKey && !event.metaKey && (!functionKey || event.shiftKey)) return null
   const key = /^Key[A-Z]$/.test(code) ? code.slice(3)
     : /^Digit[0-9]$/.test(code) ? code.slice(5)
-    : supported.has(code) || /^(?:F(?:[1-9]|1[0-9]|2[0-4])|Numpad[0-9])$/.test(code) ? code
+    : functionKey || supported.has(code) || /^Numpad[0-9]$/.test(code) ? code
     : null
   if (!key) return null
   const modifiers = [

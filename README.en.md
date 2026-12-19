@@ -45,7 +45,9 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D w
 cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
-On the target operating system, run `pnpm package:test` for a debug package or `pnpm package:prod` for a release package. macOS builds a DMG and Windows builds an NSIS installer (EXE) by default. On macOS without a desktop session, `CI=true` skips the Finder window styling step.
+On the target operating system, run `pnpm package:test` for a debug package or `pnpm package:prod` for a release package. macOS builds a DMG and Windows builds an NSIS installer (EXE) by default. Unsigned DMGs include a Finder layout and volume icon even when built without a desktop session.
+
+Local macOS packaging uses the single valid Apple Development identity in your keychain. In Xcode → Settings → Apple Accounts, select your account and team, then choose Manage Certificates → + → Apple Development. Packaging stops if no identity is available. For multiple identities, use `security find-identity -v -p codesigning` and set `APPLE_SIGNING_IDENTITY` to the chosen SHA-1. Switching from ad hoc signing may require granting permissions again. CI retains its existing signing configuration.
 
 ```sh
 CI=true pnpm package:prod --target aarch64-apple-darwin --bundles dmg --ci -- --locked

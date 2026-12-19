@@ -307,12 +307,8 @@ pub(crate) async fn translation_configured(
         account.unwrap_or_else(|| app.state::<Shortcuts>().preferences().account)
     } else {
         check_window(&caller, "launcher")?;
-        plugins::require(
-            &app,
-            &session_id.ok_or(AppError::StaleSession)?,
-            View::Translation,
-        )?
-        .account
+        translation::current_view(&app, &session_id.ok_or(AppError::StaleSession)?)?;
+        app.state::<Shortcuts>().preferences().account
     };
     let target_language = app.state::<Shortcuts>().preferences().target_language;
     Ok(Configured {
@@ -421,6 +417,45 @@ pub(crate) async fn translation_read_clipboard(
 }
 
 #[tauri::command]
+pub(crate) async fn translation_capture(
+    caller: WebviewWindow,
+    session_id: String,
+    on_recognizing: tauri::ipc::Channel<()>,
+) -> Result<ScreenshotCapture, PublicError> {
+    check_window(&caller, "launcher")?;
+    #[cfg(target_os = "macos")]
+    {
+        Ok(
+            plugins::screenshot::capture(caller.app_handle().clone(), session_id, on_recognizing)
+                .await?,
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (session_id, on_recognizing);
+        Err(AppError::Unavailable.into())
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum ScreenshotCapture {
+    #[cfg(target_os = "macos")]
+    Cancelled,
+    #[cfg(target_os = "macos")]
+    NoText,
+    #[cfg(target_os = "macos")]
+    Recognized { lines: Vec<OcrLine> },
+}
+
+#[cfg(target_os = "macos")]
+#[derive(serde::Serialize)]
+pub(crate) struct OcrLine {
+    pub text: String,
+    pub language: Option<String>,
+}
+
+#[tauri::command]
 pub(crate) async fn translation_submit(
     caller: WebviewWindow,
     request: translation::Request,
@@ -436,7 +471,7 @@ pub(crate) async fn translation_cancel(
     request_id: u64,
 ) -> Result<(), PublicError> {
     check_window(&caller, "launcher")?;
-    plugins::require(caller.app_handle(), &session_id, View::Translation)?;
+    translation::current_view(caller.app_handle(), &session_id)?;
     if request_id >= 1 << 53 {
         return Err(AppError::InvalidInput.into());
     }
@@ -613,7 +648,6 @@ mod tests {
         assert!(!super::valid_deepl_key("example\nkey"));
     }
 
-
     #[test]
     fn capabilities_scope_sensitive_commands_to_their_intended_window() {
         fn permissions(json: &str, window: &str) -> Vec<String> {
@@ -631,6 +665,7 @@ mod tests {
         for command in [
             "allow-result-execute",
             "allow-translation-submit",
+            "allow-translation-capture",
             "allow-translation-read-selection",
             "allow-clipboard-get",
             "allow-clipboard-add-favorite",

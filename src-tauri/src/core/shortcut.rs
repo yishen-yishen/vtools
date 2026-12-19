@@ -552,9 +552,38 @@ fn parse(value: &str) -> AppResult<Key> {
         }));
     }
     let key: Shortcut = value.parse().map_err(|_| AppError::InvalidInput)?;
-    if !key
-        .mods
-        .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER)
+    use tauri_plugin_global_shortcut::Code::*;
+    let bare_function_key = key.mods.is_empty()
+        && matches!(
+            key.key,
+            F1 | F2
+                | F3
+                | F4
+                | F5
+                | F6
+                | F7
+                | F8
+                | F9
+                | F10
+                | F11
+                | F12
+                | F13
+                | F14
+                | F15
+                | F16
+                | F17
+                | F18
+                | F19
+                | F20
+                | F21
+                | F22
+                | F23
+                | F24
+        );
+    if !bare_function_key
+        && !key
+            .mods
+            .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER)
     {
         return Err(AppError::InvalidInput);
     }
@@ -804,8 +833,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_bare_keys_and_allows_default() {
-        for key in ["Space", "Escape", "F1", "F3"] {
+    fn only_function_keys_can_be_registered_without_modifiers() {
+        for n in 1..=24 {
+            assert!(parse(&format!("F{n}")).is_ok());
+        }
+        for key in ["Space", "Escape", "K", "Shift+K", "Shift+F2", "F25"] {
             assert_eq!(parse(key), Err(AppError::InvalidInput));
         }
         assert!(parse(DEFAULT_SHORTCUT).is_ok());

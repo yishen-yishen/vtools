@@ -2,6 +2,7 @@ import { convertFileSrc } from '@tauri-apps/api/core'
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { subscribe, subscribeLauncher } from '../../services/events'
 import { describeError, ipc, type AppStatus, type LauncherSnapshot, type SearchResult } from '../../services/ipc'
+import { ScreenshotTranslationView } from '../../plugins/ScreenshotTranslationView'
 import { TranslationView } from '../../plugins/TranslationView'
 import { ClipboardView } from '../../plugins/ClipboardView'
 import { launcherAction } from './keyboard'
@@ -24,7 +25,7 @@ function ActiveLauncher({ id, glass, view }: { id: string; glass: boolean; view:
   return (
     <>
       <Session id={id} glass={glass} activeView={view === 'search'} />
-      {view !== 'search' && <PluginFrame id={id} glass={glass} view={view} sequence={view === 'translation' ? translationSequence : clipboardSequence} />}
+      {view !== 'search' && <PluginFrame id={id} glass={glass} view={view} sequence={view === 'translation' || view === 'screenshotTranslation' ? translationSequence : clipboardSequence} />}
     </>
   )
 }
@@ -61,10 +62,11 @@ function PluginFrame({ id, glass, view, sequence }: { id: string; glass: boolean
     }}>
       <header className="plugin-header">
         <button type="button" className="plugin-button" onClick={back} aria-label="返回搜索">←</button>
-        <h1>{{ translation: '翻译', clipboardFavorites: '剪贴板收藏', clipboard: '剪贴板历史' }[view]}</h1>
+        <h1>{{ translation: '翻译', screenshotTranslation: '截图翻译', clipboardFavorites: '剪贴板收藏', clipboard: '剪贴板历史' }[view]}</h1>
       </header>
       {view === 'translation' ? <TranslationView sessionId={id} sequence={sequence} />
-        : <ClipboardView key={view} sessionId={id} sequence={sequence} list={view === 'clipboardFavorites' ? 'favorites' : 'history'} />}
+        : view === 'screenshotTranslation' ? <ScreenshotTranslationView sessionId={id} sequence={sequence} />
+          : <ClipboardView key={view} sessionId={id} sequence={sequence} list={view === 'clipboardFavorites' ? 'favorites' : 'history'} />}
       {error && <p className="message error" role="alert">{error}</p>}
     </main>
   )

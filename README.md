@@ -45,7 +45,9 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D w
 cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
-在目标系统上运行 `pnpm package:test` 生成 Debug 测试包，或运行 `pnpm package:prod` 生成 Release 生产包。macOS 默认生成 DMG，Windows 默认生成 NSIS 安装程序（EXE）。无桌面会话的 macOS 打包可用 `CI=true` 跳过 Finder 的窗口装饰步骤。
+在目标系统上运行 `pnpm package:test` 生成 Debug 测试包，或运行 `pnpm package:prod` 生成 Release 生产包。macOS 默认生成 DMG，Windows 默认生成 NSIS 安装程序（EXE）。未签名的 DMG 会在打包时写入 Finder 布局和卷图标，无需桌面会话。
+
+本地 macOS 打包默认使用钥匙串中唯一有效的 Apple Development 证书。首次使用时，在 Xcode → Settings → Apple Accounts 中选择账号和团队，通过 Manage Certificates → ＋ → Apple Development 创建证书。缺少证书时打包会停止。有多个证书时，运行 `security find-identity -v -p codesigning`，将所选证书的 SHA-1 设为 `APPLE_SIGNING_IDENTITY`。首次从临时签名切换时可能需要重新授权。CI 保留原有签名配置。
 
 ```sh
 CI=true pnpm package:prod --target aarch64-apple-darwin --bundles dmg --ci -- --locked

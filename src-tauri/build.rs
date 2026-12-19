@@ -20,6 +20,7 @@ fn main() {
         "translation_read_clipboard",
         "translation_read_selection",
         "translation_submit",
+        "translation_capture",
         "translation_cancel",
         "translation_copy",
         "clipboard_query",

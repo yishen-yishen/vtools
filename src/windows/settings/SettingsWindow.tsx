@@ -214,7 +214,7 @@ function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue
       await save(value)
     } catch (failure) {
       await onRefresh().catch(() => undefined)
-      setError(describeError(failure, '请输入包含 Command、Ctrl 或 Alt 的组合键。'))
+      setError(describeError(failure, '请按单个 F 功能键，或使用包含 Command、Ctrl 或 Alt 的组合键。'))
     } finally {
       setSaving(false)
     }

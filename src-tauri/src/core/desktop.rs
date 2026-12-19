@@ -35,6 +35,10 @@ pub(crate) enum AppError {
     Cancelled,
     ClipboardBusy,
     PermissionDenied,
+    #[cfg(target_os = "macos")]
+    ScreenCapturePermission,
+    #[cfg(target_os = "macos")]
+    ScreenshotTextTooLong,
     HotkeyConflict,
     HotkeyInputMonitoring,
     StorageError,
@@ -392,6 +396,7 @@ pub(crate) fn run() {
             commands::translation_read_clipboard,
             commands::translation_read_selection,
             commands::translation_submit,
+            commands::translation_capture,
             commands::translation_cancel,
             commands::translation_copy,
             commands::clipboard_query,

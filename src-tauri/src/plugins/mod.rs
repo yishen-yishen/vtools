@@ -1,4 +1,6 @@
 pub(crate) mod clipboard;
+#[cfg(target_os = "macos")]
+pub(crate) mod screenshot;
 pub(crate) mod translation;
 
 use serde::{Deserialize, Serialize};
@@ -52,6 +54,7 @@ impl Preferences {
             | View::Shutdown
             | View::Sleep => true,
             View::Translation => self.translation_enabled,
+            View::ScreenshotTranslation => cfg!(target_os = "macos") && self.translation_enabled,
         }
     }
 }
@@ -87,6 +90,13 @@ pub(crate) const COMMANDS: &[Command] = &[
         title: "翻译",
         aliases: &["translate", "translation", "fanyi", "fy"],
         view: Some(View::Translation),
+    },
+    #[cfg(target_os = "macos")]
+    Command {
+        id: "translation.screenshot",
+        title: "截图翻译",
+        aliases: &["screenshot translation", "ocr", "jietufanyi", "jtfy"],
+        view: Some(View::ScreenshotTranslation),
     },
     Command {
         id: "clipboard.history",

@@ -18,6 +18,7 @@
     "allow-translation-read-clipboard",
     "allow-translation-read-selection",
     "allow-translation-submit",
+    "allow-translation-capture",
     "allow-translation-cancel",
     "allow-translation-copy",
     "allow-clipboard-query",
