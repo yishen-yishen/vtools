@@ -59,7 +59,12 @@ pub(crate) async fn launcher_open_settings(
 #[tauri::command]
 pub(crate) async fn settings_get(caller: WebviewWindow) -> Result<Settings, PublicError> {
     check_window(&caller, "settings")?;
-    Ok(caller.state::<Shortcuts>().snapshot(caller.app_handle()))
+    Ok(on_main(caller.app_handle().clone(), |app| {
+        let shortcuts = app.state::<Shortcuts>();
+        shortcuts.retry_modifier_monitor(app);
+        Ok(shortcuts.snapshot(app))
+    })
+    .await?)
 }
 
 #[tauri::command]

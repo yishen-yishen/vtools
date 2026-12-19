@@ -181,7 +181,7 @@ fn scan_shell() -> Vec<SourceScan> {
                 complete: false,
             };
             if let Some(root) = root {
-                let (paths, complete) = super::files(&root, "lnk", 5);
+                let (paths, complete) = super::files(&root, "lnk", 5, false);
                 report.complete = complete;
                 report.apps = paths.into_iter().filter_map(shortcut).collect();
             }

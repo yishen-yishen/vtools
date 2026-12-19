@@ -167,6 +167,29 @@ pub(super) fn set_menu_bar_hidden(app: &AppHandle, hidden: bool) -> AppResult<()
         .map_err(|_| AppError::Unavailable)
 }
 
+pub(super) fn set_dock_hidden(hidden: bool) -> AppResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+        let main = MainThreadMarker::new().ok_or(AppError::Internal)?;
+        let policy = if hidden {
+            NSApplicationActivationPolicy::Accessory
+        } else {
+            NSApplicationActivationPolicy::Regular
+        };
+        NSApplication::sharedApplication(main)
+            .setActivationPolicy(policy)
+            .then_some(())
+            .ok_or(AppError::Unavailable)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = hidden;
+        Err(AppError::Unavailable)
+    }
+}
+
 fn tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开启动器", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
@@ -334,8 +357,6 @@ pub(crate) fn run() {
         .manage(Shortcuts::default())
         .manage(SettingsWindow::default())
         .setup(|app| {
-            #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             tray(app.handle())?;
             let shortcuts = app.state::<Shortcuts>();
             shortcuts.initialize(app.handle());
@@ -343,6 +364,15 @@ pub(crate) fn run() {
                 if let Err(code) = set_menu_bar_hidden(app.handle(), true) {
                     tracing::warn!(?code, "could not hide menu bar icon");
                 }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let policy = if shortcuts.dock_hidden() {
+                    tauri::ActivationPolicy::Accessory
+                } else {
+                    tauri::ActivationPolicy::Regular
+                };
+                app.set_activation_policy(policy);
             }
             create_launcher(app.handle())?;
             app.state::<Registry>().start(app.handle());
@@ -416,7 +446,11 @@ pub(crate) fn run() {
                 tracing::warn!(?code, "initial show failed");
             }
         }
-        RunEvent::Resumed => app.state::<Shortcuts>().reset_latch(),
+        RunEvent::Resumed => {
+            let shortcuts = app.state::<Shortcuts>();
+            shortcuts.reset_latch();
+            shortcuts.retry_modifier_monitor(app);
+        }
         #[cfg(target_os = "macos")]
         RunEvent::Exit => platform::stop_modifier_monitor(),
         RunEvent::ExitRequested {

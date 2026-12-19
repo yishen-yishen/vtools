@@ -42,7 +42,9 @@ pub(crate) fn scan(custom: &[String]) -> Vec<SourceScan> {
     roots(custom)
         .into_iter()
         .map(|(source, root)| {
-            let (paths, complete) = super::files(&root, "app", 2);
+            // Safari can be installed as an .app symlink. Include bundle links
+            // as candidates while the scanner still avoids traversing directory links.
+            let (paths, complete) = super::files(&root, "app", 2, true);
             SourceScan {
                 source,
                 complete,
@@ -90,6 +92,9 @@ pub(crate) async fn pick_folder(app: AppHandle) -> AppResult<Option<String>> {
 
 fn candidate(path: PathBuf) -> Option<Candidate> {
     let path = path.canonicalize().ok()?;
+    if path.extension() != Some(OsStr::new("app")) {
+        return None;
+    }
     let info = path.join("Contents/Info.plist");
     let value = plist::Value::from_file(&info).ok()?;
     let meta = value.as_dictionary()?;
@@ -291,6 +296,44 @@ pub(crate) async fn icon(app: AppHandle, target: Target) -> AppResult<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexes_symlinked_app_bundles_without_traversing_directory_links() {
+        use std::{fs, os::unix::fs::symlink};
+
+        let root = tempfile::tempdir().unwrap();
+        let applications = root.path().join("Applications");
+        let cryptex = root.path().join("Cryptex");
+        let bundle = cryptex.join("Browser.app");
+        fs::create_dir(&applications).unwrap();
+        fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+        fs::write(bundle.join("Contents/MacOS/Browser"), b"").unwrap();
+        let metadata = plist::Dictionary::from_iter([
+            ("CFBundleIdentifier".to_owned(), "example.browser"),
+            ("CFBundleExecutable".to_owned(), "Browser"),
+        ]);
+        plist::Value::Dictionary(metadata)
+            .to_file_xml(bundle.join("Contents/Info.plist"))
+            .unwrap();
+        let link = applications.join("Browser.app");
+        symlink(&bundle, &link).unwrap();
+        symlink(&cryptex, applications.join("Linked Folder")).unwrap();
+        symlink(
+            cryptex.join("Missing.app"),
+            applications.join("Missing.app"),
+        )
+        .unwrap();
+
+        let (paths, complete) = super::super::files(&applications, "app", 2, true);
+        assert!(complete);
+        let apps: Vec<_> = paths.into_iter().filter_map(candidate).collect();
+        assert_eq!(apps.len(), 1);
+        let canonical = bundle.canonicalize().unwrap();
+        assert_eq!(
+            self::bundle(apps.into_iter().next().unwrap().target).unwrap(),
+            canonical
+        );
+    }
 
     #[test]
     fn finds_declared_bundle_icon_without_leaving_resources() {

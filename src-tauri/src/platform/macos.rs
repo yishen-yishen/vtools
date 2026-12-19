@@ -10,12 +10,20 @@ use objc2_app_kit::{
     NSWindowCollectionBehavior, NSWorkspace,
 };
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGPreflightPostEventAccess};
-use tauri::WebviewWindow;
+use tauri::{window::Monitor, WebviewWindow};
 use window_vibrancy::{
     apply_vibrancy, clear_vibrancy, NSVisualEffectMaterial, NSVisualEffectState,
 };
 
 use crate::core::{AppError, AppResult};
+
+pub(crate) fn monitor_at_cursor(window: &WebviewWindow) -> Option<Monitor> {
+    // The macOS monitor lookup uses Quartz display bounds. Keep the cursor
+    // in the same coordinate space, including on Retina and mixed-DPI setups.
+    let event = CGEvent::new(None)?;
+    let point = CGEvent::location(Some(&event));
+    window.monitor_from_point(point.x, point.y).ok().flatten()
+}
 
 #[derive(Clone)]
 pub(crate) struct Foreground {

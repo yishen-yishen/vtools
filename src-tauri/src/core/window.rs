@@ -301,6 +301,7 @@ impl Launcher {
             return Ok(());
         }
 
+        let monitor = select_monitor(&window);
         #[cfg(target_os = "macos")]
         let from_settings = app
             .get_webview_window("settings")
@@ -313,7 +314,6 @@ impl Launcher {
                 .filter(|_| app.state::<Shortcuts>().preferences().translation_enabled),
             view == View::Translation,
         );
-        let monitor = select_monitor(&window);
         let mut state = self.0.lock().unwrap();
         state.sequence += 1;
         state.phase = Phase::Showing;
@@ -583,12 +583,16 @@ fn launcher_window(app: &AppHandle) -> AppResult<WebviewWindow> {
 }
 
 fn select_monitor(window: &WebviewWindow) -> Option<Monitor> {
-    window
+    #[cfg(target_os = "macos")]
+    let under_cursor = platform::monitor_at_cursor(window);
+    #[cfg(not(target_os = "macos"))]
+    let under_cursor = window
         .cursor_position()
         .ok()
-        .and_then(|cursor| window.monitor_from_point(cursor.x, cursor.y).ok().flatten())
-        .or_else(|| window.current_monitor().ok().flatten())
+        .and_then(|cursor| window.monitor_from_point(cursor.x, cursor.y).ok().flatten());
+    under_cursor
         .or_else(|| window.primary_monitor().ok().flatten())
+        .or_else(|| window.current_monitor().ok().flatten())
 }
 
 #[cfg(test)]

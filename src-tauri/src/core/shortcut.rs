@@ -36,6 +36,8 @@ struct SavedSettings {
     #[serde(default)]
     menu_bar_hidden: bool,
     #[serde(default)]
+    dock_hidden: bool,
+    #[serde(default)]
     app_dirs: Vec<String>,
 }
 
@@ -49,6 +51,7 @@ impl Default for SavedSettings {
             plugins: Preferences::default(),
             start_at_login: false,
             menu_bar_hidden: false,
+            dock_hidden: false,
             app_dirs: Vec::new(),
         }
     }
@@ -60,11 +63,13 @@ pub(crate) struct Settings {
     revision: u32,
     shortcut: String,
     registered: bool,
+    modifier_monitor_issue: Option<AppError>,
     plugin_shortcuts: Vec<PluginShortcut>,
     issue: Option<AppError>,
     plugins: Preferences,
     start_at_login: bool,
     menu_bar_hidden: Option<bool>,
+    dock_hidden: Option<bool>,
     app_dirs: Vec<String>,
     supports_app_dirs: bool,
 }
@@ -77,6 +82,7 @@ pub(crate) struct Patch {
     plugins: Option<Preferences>,
     start_at_login: Option<bool>,
     menu_bar_hidden: Option<bool>,
+    dock_hidden: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -131,6 +137,7 @@ struct State {
     active: HashMap<View, Binding>,
     recording: bool,
     modifier_monitor: bool,
+    modifier_monitor_issue: Option<AppError>,
     storage: Option<PathBuf>,
     issue: Option<AppError>,
 }
@@ -158,13 +165,6 @@ impl Shortcuts {
             state.issue = Some(AppError::StorageError);
         }
         let global = app.global_shortcut();
-        if state
-            .saved
-            .bindings()
-            .any(|(_, value)| matches!(parse(value), Ok(Key::DoubleTap(_))))
-        {
-            state.modifier_monitor = crate::platform::start_modifier_monitor(app, false).is_ok();
-        }
         for (view, value) in state.saved.bindings() {
             let Ok(key) = parse(value) else {
                 continue;
@@ -186,6 +186,26 @@ impl Shortcuts {
             }
         }
         *self.0.lock().unwrap() = state;
+        self.retry_modifier_monitor(app);
+    }
+
+    // Called on the main thread at startup and when settings are refreshed.
+    pub fn retry_modifier_monitor(&self, app: &AppHandle) {
+        {
+            let state = self.0.lock().unwrap();
+            if state.modifier_monitor
+                || !state
+                    .active
+                    .values()
+                    .any(|binding| matches!(binding.key, Key::DoubleTap(_)))
+            {
+                return;
+            }
+        }
+        let result = crate::platform::start_modifier_monitor(app, false);
+        let mut state = self.0.lock().unwrap();
+        state.modifier_monitor = result.is_ok();
+        state.modifier_monitor_issue = result.err();
     }
 
     pub fn reset_latch(&self) {
@@ -247,6 +267,11 @@ impl Shortcuts {
         self.0.lock().unwrap().saved.menu_bar_hidden
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn dock_hidden(&self) -> bool {
+        self.0.lock().unwrap().saved.dock_hidden
+    }
+
     pub fn set_recording(&self, recording: bool) {
         let mut state = self.0.lock().unwrap();
         if state.recording != recording {
@@ -302,7 +327,18 @@ impl Shortcuts {
         if let Some(plugins) = &patch.plugins {
             plugins.validate()?;
         }
-        let (hotkey, next, path, previous_autostart, menu_bar_change, modifier_monitor) = {
+        if patch.dock_hidden.is_some() && !cfg!(target_os = "macos") {
+            return Err(AppError::Unavailable);
+        }
+        let (
+            hotkey,
+            next,
+            path,
+            previous_autostart,
+            menu_bar_change,
+            dock_change,
+            modifier_monitor,
+        ) = {
             let state = self.0.lock().unwrap();
             if expected_revision != state.saved.revision {
                 return Err(AppError::StaleRevision);
@@ -325,6 +361,9 @@ impl Shortcuts {
             let mut hotkey = None;
             if let Some((view, id, shortcut)) = requested {
                 let key = shortcut.as_deref().map(parse).transpose()?;
+                if !cfg!(target_os = "macos") && matches!(key, Some(Key::DoubleTap(_))) {
+                    return Err(AppError::InvalidInput);
+                }
                 let old = state.active.get(&view).map(|binding| binding.key);
                 if let Some(key) = key {
                     state.saved.check_conflict(view, key)?;
@@ -362,10 +401,17 @@ impl Shortcuts {
             if let Some(hidden) = menu_bar_change {
                 next.menu_bar_hidden = hidden;
             }
+            let dock_change = patch
+                .dock_hidden
+                .filter(|hidden| *hidden != next.dock_hidden);
+            if let Some(hidden) = dock_change {
+                next.dock_hidden = hidden;
+            }
             if hotkey.is_none()
                 && next.plugins == state.saved.plugins
                 && patch.start_at_login.is_none()
                 && menu_bar_change.is_none()
+                && dock_change.is_none()
             {
                 return Ok(state.snapshot());
             }
@@ -377,6 +423,7 @@ impl Shortcuts {
                 path,
                 state.saved.start_at_login,
                 menu_bar_change,
+                dock_change,
                 state.modifier_monitor,
             )
         };
@@ -392,16 +439,13 @@ impl Shortcuts {
                 registered_new = Some(key);
             }
         }
-        let started_monitor =
+        let monitor_attempt =
             if !modifier_monitor && matches!(hotkey, Some((_, _, Some(Key::DoubleTap(_))))) {
-                match crate::platform::start_modifier_monitor(app, true) {
-                    Ok(()) => true,
-                    Err(AppError::HotkeyInputMonitoring) => false,
-                    Err(error) => return Err(error),
-                }
+                Some(crate::platform::start_modifier_monitor(app, true))
             } else {
-                false
+                None
             };
+        let started_monitor = matches!(monitor_attempt, Some(Ok(())));
         let autostart = app.autolaunch();
         let autostart_before = autostart.is_enabled().unwrap_or(previous_autostart);
         let update_start = |enabled| {
@@ -414,6 +458,7 @@ impl Shortcuts {
         let autostart_changed =
             patch.start_at_login.is_some() && next.start_at_login != autostart_before;
         let mut menu_bar_applied = false;
+        let mut dock_applied = false;
         let commit = (|| {
             if autostart_changed {
                 update_start(next.start_at_login).map_err(|_| AppError::Unavailable)?;
@@ -422,9 +467,16 @@ impl Shortcuts {
                 super::desktop::set_menu_bar_hidden(app, hidden)?;
                 menu_bar_applied = true;
             }
+            if let Some(hidden) = dock_change {
+                super::desktop::set_dock_hidden(hidden)?;
+                dock_applied = true;
+            }
             write_settings(&path, &next).map_err(|_| AppError::StorageError)
         })();
         if let Err(error) = commit {
+            if let Some(hidden) = dock_change.filter(|_| dock_applied) {
+                let _ = super::desktop::set_dock_hidden(!hidden);
+            }
             if let Some(hidden) = menu_bar_change.filter(|_| menu_bar_applied) {
                 let _ = super::desktop::set_menu_bar_hidden(app, !hidden);
             }
@@ -442,7 +494,10 @@ impl Shortcuts {
 
         let mut state = self.0.lock().unwrap();
         state.saved = next;
-        state.modifier_monitor |= started_monitor;
+        if let Some(attempt) = monitor_attempt {
+            state.modifier_monitor = attempt.is_ok();
+            state.modifier_monitor_issue = attempt.err();
+        }
         if let Some((view, old, key)) = hotkey {
             state.active.remove(&view);
             if let Some(key) = key {
@@ -462,6 +517,7 @@ impl Shortcuts {
             {
                 crate::platform::stop_modifier_monitor();
                 state.modifier_monitor = false;
+                state.modifier_monitor_issue = None;
             }
             drop(state);
             let issue = old
@@ -513,6 +569,7 @@ impl State {
             revision: self.saved.revision,
             shortcut: self.saved.shortcut.clone(),
             registered: self.is_registered(View::Search),
+            modifier_monitor_issue: self.modifier_monitor_issue,
             plugin_shortcuts: COMMANDS
                 .iter()
                 .filter_map(|command| {
@@ -531,6 +588,7 @@ impl State {
             plugins: self.saved.plugins.clone(),
             start_at_login: self.saved.start_at_login,
             menu_bar_hidden: cfg!(target_os = "macos").then_some(self.saved.menu_bar_hidden),
+            dock_hidden: cfg!(target_os = "macos").then_some(self.saved.dock_hidden),
             app_dirs: self.saved.app_dirs.clone(),
             supports_app_dirs: cfg!(target_os = "macos"),
         }
@@ -796,7 +854,7 @@ mod tests {
     }
 
     #[test]
-    fn menu_bar_setting_defaults_to_visible_and_round_trips() {
+    fn icon_settings_default_to_visible_and_round_trip() {
         let existing: SavedSettings = serde_json::from_value(serde_json::json!({
             "schemaVersion": 1,
             "revision": 0,
@@ -804,14 +862,18 @@ mod tests {
         }))
         .unwrap();
         assert!(!existing.menu_bar_hidden);
+        assert!(!existing.dock_hidden);
         let patch: Patch =
-            serde_json::from_value(serde_json::json!({"menuBarHidden": true})).unwrap();
+            serde_json::from_value(serde_json::json!({"menuBarHidden": true, "dockHidden": true}))
+                .unwrap();
         let updated = SavedSettings {
             menu_bar_hidden: patch.menu_bar_hidden.unwrap(),
+            dock_hidden: patch.dock_hidden.unwrap(),
             ..existing
         };
         let persisted = serde_json::to_value(updated).unwrap();
         assert_eq!(persisted["menuBarHidden"], true);
+        assert_eq!(persisted["dockHidden"], true);
     }
 
     #[test]

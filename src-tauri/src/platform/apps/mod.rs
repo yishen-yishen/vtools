@@ -43,7 +43,12 @@ pub(crate) struct SourceScan {
     pub complete: bool,
 }
 
-pub(super) fn files(root: &Path, extension: &str, max_depth: u8) -> (Vec<PathBuf>, bool) {
+pub(super) fn files(
+    root: &Path,
+    extension: &str,
+    max_depth: u8,
+    include_symlinks: bool,
+) -> (Vec<PathBuf>, bool) {
     let mut paths = Vec::new();
     let mut dirs = vec![(root.to_owned(), 0)];
     let mut complete = true;
@@ -70,7 +75,7 @@ pub(super) fn files(root: &Path, extension: &str, max_depth: u8) -> (Vec<PathBuf
                 complete = false;
                 continue;
             };
-            if kind.is_symlink() {
+            if kind.is_symlink() && !include_symlinks {
                 continue;
             }
             let path = child.path();

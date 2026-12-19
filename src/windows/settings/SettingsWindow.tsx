@@ -5,7 +5,7 @@ import {
   clipboardShortcut, formatShortcut, isModifierDoubleTap, ModifierDoubleTapRecorder, recordShortcut,
 } from './record-shortcut'
 import { targetLanguages } from '../../plugins/languages'
-import { describeError, ipc, type AppStatus, type CaptureStatus, type PluginPreferences, type Settings } from '../../services/ipc'
+import { describeError, ipc, type AppStatus, type GeneralSetting, type CaptureStatus, type PluginPreferences, type Settings } from '../../services/ipc'
 import { useEscape } from '../useEscape'
 
 const pages = [
@@ -50,6 +50,12 @@ export function SettingsWindow() {
     void refreshSettings().catch(() => undefined)
   }), [refreshSettings])
 
+  useEffect(() => {
+    const refresh = () => { void refreshSettings().catch(() => undefined) }
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [refreshSettings])
+
   function navigate(next: Page) {
     setPage(next)
     if (content.current) content.current.scrollTop = 0
@@ -72,6 +78,10 @@ export function SettingsWindow() {
           {typeof settings?.menuBarHidden === 'boolean' && (
             <GeneralToggle title="隐藏菜单栏图标" description="隐藏后仍可用快捷键或从 Finder 打开 VTools。"
               field="menuBarHidden" settings={settings} onSave={acceptSettings} onRefresh={refreshSettings} />
+          )}
+          {typeof settings?.dockHidden === 'boolean' && (
+            <GeneralToggle title="隐藏 Dock 栏图标" description="隐藏后仍可用快捷键或从 Finder 打开 VTools。"
+              field="dockHidden" settings={settings} onSave={acceptSettings} onRefresh={refreshSettings} />
           )}
           <ShortcutSetting settings={settings} onSave={acceptSettings} onRefresh={refreshSettings} />
           <AppIndex settings={settings} onChange={acceptSettings} />
@@ -99,7 +109,7 @@ type SettingProps = {
 }
 
 function GeneralToggle({ field, title, description, settings, onSave, onRefresh }: SettingProps & {
-  field: 'startAtLogin' | 'menuBarHidden'
+  field: GeneralSetting
   title: string
   description: string
 }) {
@@ -111,7 +121,7 @@ function GeneralToggle({ field, title, description, settings, onSave, onRefresh 
     setSaving(true)
     setError('')
     try {
-      const patch = field === 'startAtLogin' ? { startAtLogin: enabled } : { menuBarHidden: enabled }
+      const patch = { [field]: enabled }
       onSave(await ipc.updateGeneralSetting(settings.revision, patch))
     } catch (failure) {
       await onRefresh().catch(() => undefined)
@@ -138,7 +148,7 @@ function ShortcutSetting({ settings, onSave, onRefresh }: SettingProps) {
   return (
     <section className="settings-card" aria-labelledby="shortcut-title">
       <ShortcutRecorder title="全局快捷键" shortcut={settings?.shortcut} registered={settings?.registered}
-        issue={settings?.issue} onRefresh={onRefresh}
+        issue={settings?.issue} monitorIssue={settings?.modifierMonitorIssue} onRefresh={onRefresh}
         label={<div><h2 id="shortcut-title">快捷键</h2>
           <p className="settings-description">在任意应用中呼出或隐藏 VTools。</p></div>}
         save={settings && (async (value) => { if (value !== null) onSave(await ipc.updateShortcut(settings.revision, value)) })} />
@@ -152,7 +162,7 @@ function PluginShortcuts({ settings, onSave, onRefresh }: SettingProps & { setti
       {settings.pluginShortcuts.map((command) => (
         <div className="plugin-shortcut-row" key={command.id}>
           <ShortcutRecorder id={command.id} title={command.title} shortcut={command.shortcut}
-            registered={command.registered} onRefresh={onRefresh}
+            registered={command.registered} monitorIssue={settings.modifierMonitorIssue} onRefresh={onRefresh}
             label={<div><span className="settings-label">{command.title}</span>
               <p className="settings-description">搜索关键词：{command.keywords.join('、')}</p>
               {!command.enabled && <span className="settings-description">命令已停用</span>}</div>}
@@ -166,13 +176,14 @@ function PluginShortcuts({ settings, onSave, onRefresh }: SettingProps & { setti
 let recordingRequest = Promise.resolve()
 let cancelRecording: (() => void) | undefined
 
-function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue, save, onRefresh }: {
+function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue, monitorIssue, save, onRefresh }: {
   id?: string | null
   title: string
   label: ReactNode
   shortcut?: string | null
   registered?: boolean
   issue?: Settings['issue']
+  monitorIssue?: Settings['modifierMonitorIssue']
   save?: (value: string | null) => Promise<void>
   onRefresh: () => Promise<void>
 }) {
@@ -269,7 +280,10 @@ function ShortcutRecorder({ id = null, title, label, shortcut, registered, issue
         <p className={registered ? 'registration registered' : 'registration'} role="status">
           <span aria-hidden="true" />
           {saving ? '正在保存…' : registered ? '快捷键已注册'
-            : mac && shortcut && isModifierDoubleTap(shortcut) ? describeError({ code: 'HOTKEY_INPUT_MONITORING' })
+            : mac && shortcut && isModifierDoubleTap(shortcut)
+              ? monitorIssue === 'HOTKEY_INPUT_MONITORING'
+                ? describeError({ code: monitorIssue })
+                : '双击修饰键监听未启动，返回设置窗口时会重新尝试。'
               : '当前快捷键未注册'}
         </p>
       )}

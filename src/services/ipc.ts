@@ -19,14 +19,18 @@ export interface Settings {
   revision: number
   shortcut: string
   registered: boolean
+  modifierMonitorIssue: ErrorCode | null
   pluginShortcuts: PluginShortcut[]
   issue: ErrorCode | null
   plugins: PluginPreferences
   startAtLogin: boolean
   menuBarHidden: boolean | null
+  dockHidden: boolean | null
   appDirs: string[]
   supportsAppDirs: boolean
 }
+
+export type GeneralSetting = 'startAtLogin' | 'menuBarHidden' | 'dockHidden'
 
 export interface PluginShortcut {
   id: string
@@ -114,7 +118,7 @@ const messages: Record<ErrorCode, string> = {
   SCREEN_CAPTURE_PERMISSION: '请在 macOS「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许 VTools 录制屏幕，再重新框选。',
   SCREENSHOT_TEXT_TOO_LONG: '框选范围内的待翻译文本超过 8 KiB，请缩小范围后重试。',
   HOTKEY_CONFLICT: '无法注册此快捷键，请更换组合键。',
-  HOTKEY_INPUT_MONITORING: '双击修饰键需要「输入监控」权限。请在 macOS「隐私与安全性 → 输入监控」中允许 VTools，重启应用后再试。',
+  HOTKEY_INPUT_MONITORING: '当前 VTools 进程未获得「输入监控」权限。如果系统设置已显示开启，请退出 VTools，在「隐私与安全性 → 输入监控」中移除旧条目，再添加当前安装的 VTools.app 并重新打开。',
   STORAGE_ERROR: '无法读取或保存设置。',
   UNAVAILABLE: '操作暂时不可用，请重试。',
   INTERNAL: '操作失败，请重试。',
@@ -161,7 +165,7 @@ export const ipc = {
   recordHotkey: (recording: boolean) => invoke<void>('shortcut_recording', { recording }),
   updatePluginShortcut: (expectedRevision: number, id: string, shortcut: string | null) =>
     invoke<Settings>('settings_update', { expectedRevision, patch: { pluginShortcut: { id, shortcut } } }),
-  updateGeneralSetting: (expectedRevision: number, patch: { startAtLogin: boolean } | { menuBarHidden: boolean }) =>
+  updateGeneralSetting: (expectedRevision: number, patch: Partial<Record<GeneralSetting, boolean>>) =>
     invoke<Settings>('settings_update', { expectedRevision, patch }),
   updatePreferences: (expectedRevision: number, plugins: PluginPreferences) =>
     invoke<Settings>('settings_update', { expectedRevision, patch: { plugins } }),
