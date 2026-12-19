@@ -358,7 +358,10 @@ impl Drop for Pidl {
     }
 }
 
-pub(crate) async fn launch(_: AppHandle, target: Target) -> AppResult<()> {
+pub(crate) async fn dispatch_launch(
+    _: AppHandle,
+    target: Target,
+) -> AppResult<impl std::future::Future<Output = AppResult<()>>> {
     let receive = submit(true, move || {
         let (value, shell) = identity(target)?;
         let mut request = SHELLEXECUTEINFOW {
@@ -388,7 +391,7 @@ pub(crate) async fn launch(_: AppHandle, target: Target) -> AppResult<()> {
             ShellExecuteExW(&mut request).map_err(|_| AppError::Unavailable)
         }
     })?;
-    await_shell(receive, Duration::from_secs(10)).await?
+    Ok(async move { await_shell(receive, Duration::from_secs(10)).await? })
 }
 
 struct Bitmap(HBITMAP);

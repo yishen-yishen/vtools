@@ -169,26 +169,34 @@ pub(crate) async fn result_execute(
     .await?;
     match target {
         Authorized::Application(target) => {
-            match crate::platform::apps::launch(handle.clone(), target).await {
-                Ok(()) => {
-                    handle.state::<Registry>().record_launch(result_id);
-                    on_main(handle, move |app| {
-                        let launcher = app.state::<Launcher>();
-                        if launcher.is_current(&session_id) {
-                            launcher.hide(app, Some(&session_id), false)?;
-                        }
-                        Ok(())
-                    })
-                    .await?;
-                    Ok("executed")
-                }
-                Err(error) => {
-                    if error == AppError::NotFound {
+            let completion = crate::platform::apps::dispatch_launch(handle.clone(), target)
+                .await
+                .inspect_err(|error| {
+                    if *error == AppError::NotFound {
                         handle.state::<Registry>().request_refresh();
                     }
-                    Err(error.into())
+                })?;
+
+            // A slow launch must not keep the panel open or close a later session.
+            let worker = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                match completion.await {
+                    Ok(()) => worker.state::<Registry>().record_launch(result_id),
+                    Err(AppError::NotFound) => {
+                        worker.state::<Registry>().request_refresh();
+                    }
+                    Err(error) => tracing::warn!(?error, "application launch failed"),
                 }
-            }
+            });
+            on_main(handle, move |app| {
+                let launcher = app.state::<Launcher>();
+                if launcher.is_current(&session_id) {
+                    launcher.hide(app, Some(&session_id), false)?;
+                }
+                Ok(())
+            })
+            .await?;
+            Ok("executed")
         }
         Authorized::Settings => {
             open_settings(handle, Some(session_id)).await?;

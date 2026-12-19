@@ -203,7 +203,10 @@ fn bundle(target: Target) -> AppResult<PathBuf> {
     Ok(path)
 }
 
-pub(crate) async fn launch(app: AppHandle, target: Target) -> AppResult<()> {
+pub(crate) async fn dispatch_launch(
+    app: AppHandle,
+    target: Target,
+) -> AppResult<impl std::future::Future<Output = AppResult<()>>> {
     let path = tauri::async_runtime::spawn_blocking(move || bundle(target))
         .await
         .map_err(|_| AppError::Internal)??;
@@ -233,10 +236,12 @@ pub(crate) async fn launch(app: AppHandle, target: Target) -> AppResult<()> {
         Ok(())
     })
     .await?;
-    tokio::time::timeout(Duration::from_secs(8), receive)
-        .await
-        .map_err(|_| AppError::Timeout)?
-        .map_err(|_| AppError::Unavailable)?
+    Ok(async move {
+        tokio::time::timeout(Duration::from_secs(8), receive)
+            .await
+            .map_err(|_| AppError::Timeout)?
+            .map_err(|_| AppError::Unavailable)?
+    })
 }
 
 pub(crate) async fn icon(app: AppHandle, target: Target) -> AppResult<Vec<u8>> {
