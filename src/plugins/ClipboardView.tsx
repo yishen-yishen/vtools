@@ -22,6 +22,7 @@ export function ClipboardView({ sessionId, sequence: request, list }: {
   const [items, setItems] = useState<ClipboardItem[]>([])
   const [status, setStatus] = useState<CaptureStatus>()
   const [selected, setSelected] = useState('')
+  const [keyboardNavigation, setKeyboardNavigation] = useState(false)
   const [previewId, setPreviewId] = useState<string>()
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -125,8 +126,9 @@ export function ClipboardView({ sessionId, sequence: request, list }: {
         restore(active, true)
       } else if (key === 'next' || key === 'previous') {
         event.preventDefault()
+        setKeyboardNavigation(true)
         const dir = key === 'next' ? 1 : -1
-        const next = items[(items.indexOf(active) + items.length + dir) % items.length]
+        const next = items[items.indexOf(active) + dir] ?? active
         setSelected(next.id)
         if (previewed) setPreviewId(next.kind === 'files' ? next.id : undefined)
         document.getElementById(`clip-${next.id}`)?.scrollIntoView({ block: 'nearest' })
@@ -150,6 +152,11 @@ export function ClipboardView({ sessionId, sequence: request, list }: {
         {' '}<button className="text-button" type="button" onClick={() => void ipc.openSettings(sessionId)}>打开设置</button>
       </p>}
       <ul id="clipboard-items" ref={results} className="action-list clipboard-list" role="listbox"
+        data-keyboard={keyboardNavigation}
+        onPointerMove={(event) => {
+          if (keyboardNavigation && (event.movementX || event.movementY)) setKeyboardNavigation(false)
+        }}
+        onPointerDown={() => setKeyboardNavigation(false)}
         aria-label={isFavorites ? '收藏条目' : '历史条目'} onScroll={(event) => void loadNextPage(event.currentTarget)}>
         {items.map((item) => (
           <li id={`clip-${item.id}`} className="action-row" key={item.id} role="option"

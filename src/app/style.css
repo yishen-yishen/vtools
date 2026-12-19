@@ -300,6 +300,7 @@ button:focus-visible, .settings input:focus-visible, .settings select:focus-visi
 .clipboard-thumbnail { display: flex; height: 96px; min-width: 0; padding-block: 4px; }
 .clipboard-thumbnail img { max-height: 100%; max-width: min(100%, 210px); object-fit: contain; object-position: left center; }
 .clipboard-list { max-height: 270px; overflow: auto; margin: 8px -7px; }
+.clipboard-list[data-keyboard='true'] { --hover: transparent; }
 .result-time { color: var(--muted); font-size: 12px; white-space: nowrap; margin-left: auto; }
 .preference-form fieldset { margin: 12px 0; border-top: 1px solid var(--border); padding-top: 7px; }
 .preference-form legend { padding: 0 5px; }
