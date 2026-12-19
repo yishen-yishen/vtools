@@ -1,5 +1,5 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { subscribe } from '../../services/events'
 import {
   clipboardShortcut, formatShortcut, isModifierDoubleTap, ModifierDoubleTapRecorder, recordShortcut,
@@ -91,14 +91,37 @@ export function SettingsWindow() {
           {settings && <PreferencesPanel active={page === 'plugins'} settings={settings}
             onSave={acceptSettings} onRefresh={refreshSettings} />}
         </div>
-        {page === 'about' && (
-          <section className="settings-card settings-about">
-            <h2>VTools</h2>
-            <dl><dt>作者</dt><dd>yishen@mdashen.com</dd></dl>
-          </section>
-        )}
+        {page === 'about' && <About />}
       </section>
     </main>
+  )
+}
+
+function About() {
+  const [error, setError] = useState('')
+  const email = 'yishen@mdashen.com'
+  const github = 'https://github.com/yishen-yishen/vtools'
+
+  function openLink(event: MouseEvent<HTMLAnchorElement>) {
+    event.preventDefault()
+    const { href, protocol } = event.currentTarget
+    setError('')
+    void ipc.openSettingsLink(href).catch(() => setError(protocol === 'mailto:'
+      ? '无法打开邮件客户端，请检查默认邮件应用。'
+      : '无法打开仓库，请检查默认浏览器。'))
+  }
+
+  return (
+    <section className="settings-card settings-about">
+      <h2>VTools</h2>
+      <dl>
+        <dt>作者</dt>
+        <dd><a className="text-button" href={`mailto:${email}`} onClick={openLink}>{email}</a></dd>
+        <dt>GitHub</dt>
+        <dd><a className="text-button" href={github} onClick={openLink}>{github}</a></dd>
+      </dl>
+      {error && <p className="message error" role="alert">{error}</p>}
+    </section>
   )
 }
 

@@ -5,6 +5,7 @@ fn main() {
         "launcher_resize",
         "launcher_open_settings",
         "settings_get",
+        "settings_open_link",
         "settings_open_clipboard",
         "settings_update",
         "shortcut_recording",

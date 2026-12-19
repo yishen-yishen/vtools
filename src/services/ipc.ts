@@ -158,6 +158,7 @@ export const ipc = {
   refreshApps: () => invoke<{ jobId: number }>('apps_refresh'),
   addAppFolder: (expectedRevision: number) => invoke<Settings>('apps_add_folder', { expectedRevision }),
   removeAppFolder: (expectedRevision: number, index: number) => invoke<Settings>('apps_remove_folder', { expectedRevision, index }),
+  openSettingsLink: (url: string) => invoke<void>('settings_open_link', { url }),
   settings: () => invoke<Settings>('settings_get'),
   updateShortcut: (expectedRevision: number, shortcut: string) =>
     invoke<Settings>('settings_update', { expectedRevision, patch: { shortcut } }),

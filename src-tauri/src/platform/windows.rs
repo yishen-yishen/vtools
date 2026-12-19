@@ -16,6 +16,19 @@ use windows::Win32::{
 
 use crate::core::{AppError, AppResult};
 
+pub(crate) fn open_link(link: &str) -> AppResult<()> {
+    use windows::{
+        core::HSTRING,
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    };
+    let url = HSTRING::from(link);
+    // ShellExecuteW returns a value above 32 on success, not an owned handle.
+    let result = unsafe { ShellExecuteW(None, None, &url, None, None, SW_SHOWNORMAL) };
+    (result.0 as isize > 32)
+        .then_some(())
+        .ok_or(AppError::Unavailable)
+}
+
 #[derive(Clone)]
 pub(crate) struct Foreground {
     hwnd: isize,

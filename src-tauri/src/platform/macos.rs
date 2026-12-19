@@ -17,6 +17,15 @@ use window_vibrancy::{
 
 use crate::core::{AppError, AppResult};
 
+pub(crate) fn open_link(link: &str) -> AppResult<()> {
+    use objc2_foundation::{NSString, NSURL};
+    let url = NSURL::URLWithString(&NSString::from_str(link)).ok_or(AppError::InvalidInput)?;
+    NSWorkspace::sharedWorkspace()
+        .openURL(&url)
+        .then_some(())
+        .ok_or(AppError::Unavailable)
+}
+
 pub(crate) fn monitor_at_cursor(window: &WebviewWindow) -> Option<Monitor> {
     // The macOS monitor lookup uses Quartz display bounds. Keep the cursor
     // in the same coordinate space, including on Retina and mixed-DPI setups.

@@ -57,6 +57,23 @@ pub(crate) async fn launcher_open_settings(
 }
 
 #[tauri::command]
+pub(crate) async fn settings_open_link(
+    caller: WebviewWindow,
+    url: String,
+) -> Result<(), PublicError> {
+    check_window(&caller, "settings")?;
+    match url.as_str() {
+        "mailto:yishen@mdashen.com" | "https://github.com/yishen-yishen/vtools" => {
+            Ok(on_main(caller.app_handle().clone(), move |_| {
+                crate::platform::open_link(&url)
+            })
+            .await?)
+        }
+        _ => Err(AppError::InvalidInput.into()),
+    }
+}
+
+#[tauri::command]
 pub(crate) async fn settings_get(caller: WebviewWindow) -> Result<Settings, PublicError> {
     check_window(&caller, "settings")?;
     Ok(on_main(caller.app_handle().clone(), |app| {
@@ -688,6 +705,7 @@ mod tests {
         }
         for command in [
             "allow-settings-update",
+            "allow-settings-open-link",
             "allow-shortcut-recording",
             "allow-translation-set-credential",
             "allow-clipboard-clear",

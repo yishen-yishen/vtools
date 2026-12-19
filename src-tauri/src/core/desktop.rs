@@ -409,6 +409,7 @@ pub(crate) fn run() {
             commands::launcher_resize,
             commands::launcher_open_settings,
             commands::settings_get,
+            commands::settings_open_link,
             commands::settings_open_clipboard,
             commands::settings_update,
             commands::shortcut_recording,
